@@ -3,6 +3,7 @@
 // a colour map plus whatever data maps it needs (height -> bump or a derived
 // tangent-space normal map, roughness). Same seed = same look every load.
 import { CanvasTexture, DataTexture, NearestFilter, RedFormat, RepeatWrapping, SRGBColorSpace } from 'three'
+import { ANISOTROPY } from './config.js'
 
 // Deterministic PRNG.
 export function mulberry32(seed) {
@@ -133,7 +134,7 @@ function hexRgb(hex) {
 }
 
 // Wraps a canvas as a repeating texture. Colour maps are sRGB; data maps stay linear.
-export function toTexture(c, { repeat = 1, srgb = false, anisotropy = 8 } = {}) {
+export function toTexture(c, { repeat = 1, srgb = false, anisotropy = ANISOTROPY } = {}) {
   const t = new CanvasTexture(c)
   t.wrapS = t.wrapT = RepeatWrapping
   t.repeat.set(repeat, repeat)

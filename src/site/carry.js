@@ -70,19 +70,27 @@ export function createCarry(scene, camera) {
     }
   }
 
+  // Slot i's resting place, written into one reused object (runs per brick per frame).
+  const lay = { x: 0, y: 0, z: 0 }
   function layout(i) {
     if (firstPerson) {
       // 3 across x 2 deep per layer, laid like a hod load.
       const j = Math.min(i, FP_SHOWN - 1)
       const layer = Math.floor(j / 6)
       const k = j % 6
-      return { x: ((k % 3) - 1) * (SIZE.x + 0.03), y: layer * (SIZE.y + 0.01) + SIZE.y / 2, z: (Math.floor(k / 3) - 0.5) * -(SIZE.z + 0.04) }
+      lay.x = ((k % 3) - 1) * (SIZE.x + 0.03)
+      lay.y = layer * (SIZE.y + 0.01) + SIZE.y / 2
+      lay.z = (Math.floor(k / 3) - 0.5) * -(SIZE.z + 0.04)
+      return lay
     }
     const col = Math.floor(i / PER_COL)
     const row = i % PER_COL
     const cols = Math.max(1, Math.ceil(n / PER_COL))
     const x = (col - (cols - 1) / 2) * (SIZE.x + 0.04)
-    return { x, y: row * (SIZE.y + 0.01) + SIZE.y / 2, z: 0 }
+    lay.x = x
+    lay.y = row * (SIZE.y + 0.01) + SIZE.y / 2
+    lay.z = 0
+    return lay
   }
 
   const out = { pos: new Vector3(), quat: new Quaternion(), scale: new Vector3() }

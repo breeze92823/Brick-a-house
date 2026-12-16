@@ -36,7 +36,12 @@ function boxPool(scene, max) {
   mesh.count = 0
   scene.add(mesh)
   const parts = Array.from({ length: max }, () => ({ life: 0, max: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0, spin: 0, sz: 1, sx: 1, sy: 1, drag: 0, flutter: 0, floor: 0.05, floorFn: null }))
+  // A dead slot holds a zero-scale matrix, written once when it dies (never per frame).
+  o.scale.set(0, 0, 0)
+  o.updateMatrix()
+  for (let i = 0; i < max; i++) mesh.setMatrixAt(i, o.matrix)
   let cursor = 0
+  let shown = 0 // mesh.count last frame
   return {
     spawn(p) {
       const i = cursor
@@ -53,9 +58,8 @@ function boxPool(scene, max) {
       let n = 0
       for (let i = 0; i < max; i++) {
         const q = parts[i]
-        if (q.life <= 0) {
-          o.scale.set(0, 0, 0)
-        } else {
+        if (q.life <= 0) continue
+        {
           q.life -= dt
           q.vy -= 14 * dt * (q.flutter ? 0.25 : 1)
           const drag = Math.exp(-q.drag * dt)
@@ -77,14 +81,23 @@ function boxPool(scene, max) {
           const fade = Math.min(1, q.life / 0.4)
           o.position.set(q.x, q.y, q.z)
           o.rotation.set(q.rx, q.ry, 0)
-          o.scale.set(q.sx * fade, q.sy * fade, q.sz * fade)
-          n = i + 1
+          if (q.life <= 0) o.scale.set(0, 0, 0) // died this frame: park it
+          else {
+            o.scale.set(q.sx * fade, q.sy * fade, q.sz * fade)
+            n = i + 1
+          }
         }
         o.updateMatrix()
         mesh.setMatrixAt(i, o.matrix)
       }
       mesh.count = n
-      mesh.instanceMatrix.needsUpdate = true
+      // Upload only the slots drawn, and nothing at all once the pool has gone quiet.
+      if (n > 0 || shown > 0) {
+        mesh.instanceMatrix.clearUpdateRanges()
+        mesh.instanceMatrix.addUpdateRange(0, Math.max(n, shown) * 16)
+        mesh.instanceMatrix.needsUpdate = true
+      }
+      shown = n
     },
   }
 }
@@ -136,6 +149,7 @@ function pointPool(scene, max, additive) {
   scene.add(points)
   const parts = Array.from({ length: max }, () => ({ life: 0, max: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, s: 1, g: 0, grow: 0, a: 1 }))
   let cursor = 0
+  let shown = 0 // draw range last frame
   return {
     spawn(p) {
       const i = cursor
@@ -146,15 +160,19 @@ function pointPool(scene, max, additive) {
       tint[i * 3] = tmpColor.r
       tint[i * 3 + 1] = tmpColor.g
       tint[i * 3 + 2] = tmpColor.b
+      geo.attributes.tint.needsUpdate = true // tints change only here
     },
     update(dt) {
+      let n = 0
       for (let i = 0; i < max; i++) {
         const q = parts[i]
+        if (q.life <= 0) continue
+        q.life -= dt
         if (q.life <= 0) {
-          alpha[i] = 0
+          alpha[i] = 0 // died this frame
           continue
         }
-        q.life -= dt
+        n = i + 1
         q.vy += q.g * dt
         q.vx *= 1 - 2 * dt
         q.vz *= 1 - 2 * dt
@@ -168,10 +186,14 @@ function pointPool(scene, max, additive) {
         size[i] = q.s * (1 + q.grow * t)
         alpha[i] = q.a * Math.min(1, q.life / (q.max * 0.5)) * Math.min(1, t * 8 + 0.2)
       }
-      geo.attributes.position.needsUpdate = true
-      geo.attributes.size.needsUpdate = true
-      geo.attributes.alpha.needsUpdate = true
-      geo.attributes.tint.needsUpdate = true
+      // Draw only up to the last live point; upload nothing once the pool has gone quiet.
+      geo.setDrawRange(0, n)
+      if (n > 0 || shown > 0) {
+        geo.attributes.position.needsUpdate = true
+        geo.attributes.size.needsUpdate = true
+        geo.attributes.alpha.needsUpdate = true
+      }
+      shown = n
     },
   }
 }

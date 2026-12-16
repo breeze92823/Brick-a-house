@@ -6,7 +6,7 @@
 // nearest). Each one's carried bricks (roster `carry`) ride on their back, and the nearest
 // NET.maxPets have their pet (`pet`) hopping after them. Nothing here collides. Offline the set is empty.
 import { Group, Vector3 } from 'three'
-import { COARSE_POINTER, NET, PETS } from './config.js'
+import { COARSE_POINTER, CULL, NET, PETS } from './config.js'
 import { currentWorld, net } from './net.js'
 import { buildDefaultCharacter, loadBaseCharacter } from './avatar/character.js'
 import { applyProportions, attachEquippedAccessories } from './avatar/loader.js'
@@ -18,6 +18,7 @@ import { createCarry } from './site/carry.js'
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a))
 const ease = (k, dt) => 1 - Math.exp(-k * dt)
 const RANK_EVERY = 0.5 // s between re-picking the nearest NET.maxDrawn
+const ANIM_FAR2 = NET.animFar * NET.animFar // r.dist is squared
 
 function parseLook(json) {
   try {
@@ -172,6 +173,8 @@ export function createRemotePlayers(scene) {
     list.forEach((r, i) => {
       r.near = i
       r.root.visible = i < NET.maxDrawn
+      // Too far to read: the name tag skips drawing (a layer the camera ignores, not .visible).
+      r.label?.layers.set(r.dist > NET.labelFar * NET.labelFar ? CULL.layer : 0)
     })
   }
 
@@ -208,7 +211,14 @@ export function createRemotePlayers(scene) {
       if (!r.root.visible) continue
       r.root.position.copy(r.pos)
       r.root.rotation.y = r.yaw // like main.js's playerGroup (the label is a sprite, so it stays upright)
-      r.animator?.update(dt, { grounded: Math.abs(r.vy) < NET.airborneVy, speed: r.speed, verticalVelocity: r.vy, turn: 0 })
+      // Far remotes (a few pixels tall) pose every NET.animFarEvery frames with the summed
+      // dt, so their motion keeps its speed; bones are the costly part of a remote.
+      r.animDt = (r.animDt ?? 0) + dt
+      r.animTick = (r.animTick ?? 0) + 1
+      if (r.dist > ANIM_FAR2 && r.animTick < NET.animFarEvery) continue
+      r.animTick = 0
+      r.animator?.update(r.animDt, { grounded: Math.abs(r.vy) < NET.airborneVy, speed: r.speed, verticalVelocity: r.vy, turn: 0 })
+      r.animDt = 0
     }
   }
 

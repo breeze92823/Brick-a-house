@@ -13,7 +13,9 @@ import './team.css'
 //    their colour), and `waiting` says whose pieces hold the layer up,
 //  - your lays go up as you make them (`sent`, optimistic); everyone else's arrive in the
 //    `laid` list and fly in from where that teammate stands,
-//  - a refused lay (a race for the same piece) resyncs the house from the server's list,
+//  - a refused lay (a race for the same piece) resyncs the house from the server's list; a lay the
+//    server could not take because this player's connection dropped is kept and sent again once
+//    `siteRejoin` gives the slot back (a new session after a lost connection),
 //  - smash / rebuild / the finished house's payout come from the server for the whole team,
 //  - a strip at the top shows each member's colour, name and bricks laid.
 // Solo offline builds never create one of these.
@@ -39,6 +41,10 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
   let stripAt = 0
   let stripKey = ''
   let result = null // the server's `siteComplete` for this build
+  const resend = [] // [{ id, kind }] lays to send again once this session is back in the team
+  let resendAt = 0
+  let rejoinAt = 0 // performance.now() of the last siteRejoin ask (0 = none pending)
+  let lostToast = 0
   const from = new Vector3()
 
   const strip = document.createElement('div')
@@ -68,9 +74,11 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
     },
   }
 
-  // Rebuilds the house from the server's list (a refused lay, or catching up).
+  // Rebuilds the house from the server's list (a refused lay, or catching up). Never from nothing:
+  // without this player's site (a dropped connection) the house stays as it is.
   function resync() {
     const s = site()
+    if (!s || mySlot(s) < 0) return
     house.reset()
     if (s && s.laid.length) house.fastForward([...s.laid])
     seen = s ? s.laid.length : 0
@@ -120,10 +128,33 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
   }
 
   const offs = [
-    onNet('layDenied', () => {
+    onNet('layDenied', (m) => {
       if (!teamId) return
+      const reason = m?.reason
+      // Not (yet) in the team on this session, or too fast: keep the brick and send it again.
+      if (reason === 'member' || reason === 'fast') {
+        if (Number.isInteger(m?.id) && !resend.some((r) => r.id === m.id)) resend.push({ id: m.id, kind: sentKinds.get(m.id)?.kind ?? 0 })
+        if (reason === 'member') rejoin()
+        return
+      }
+      resend.length = 0 // the server's list is the truth now
+      sentKinds.clear()
       resync()
-      ui.toast('A teammate took that spot!', 'bad')
+      if (reason === 'owner' || reason === 'laid') ui.toast('A teammate took that spot!', 'bad')
+    }),
+    // Back on the server on a new session (the old one was lost): take the team slot back.
+    onNet('connection', (on) => {
+      if (on && teamId) rejoin(true)
+    }),
+    onNet('siteDenied', (m) => {
+      if (!teamId || m?.reason !== 'gone') return
+      // Nothing to go back to: the house stays and is finished solo.
+      rejoinAt = 0
+      resend.length = 0
+      teamId = ''
+      house.setTeam(null)
+      strip.classList.add('hidden')
+      ui.toast('Your team build ended while you were away. Finish the house solo!', 'bad')
     }),
     onNet('siteComplete', (m) => {
       if (teamId) result = m ?? null
@@ -136,6 +167,22 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
     }),
   ]
   void offs
+
+  // Asks the server for this player's team slot (at most every 3 s).
+  // Your lays the server hasn't confirmed yet: piece id -> { kind, at (performance.now() sent) }.
+  // One unconfirmed for a few seconds was lost on the way (a dropped connection) and goes again.
+  const sentKinds = new Map()
+  let checkAt = 0
+  function rejoin(force = false) {
+    const now = performance.now()
+    if (!force && rejoinAt && now - rejoinAt < 3000) return
+    rejoinAt = now
+    send('siteRejoin', { teamId })
+    if (now - lostToast > 8000) {
+      lostToast = now
+      ui.toast('Reconnecting to your team...', 'bad')
+    }
+  }
 
   return {
     get active() {
@@ -159,6 +206,9 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
       rebuilds = 0
       phase = ''
       result = null
+      resend.length = 0
+      sentKinds.clear()
+      rejoinAt = 0
       house.setTeam(teamId ? team : null)
       strip.classList.toggle('hidden', !teamId)
     },
@@ -167,6 +217,7 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
       if (!teamId) return
       send('siteLeave', {})
       teamId = ''
+      resend.length = 0
       house.setTeam(null)
       strip.classList.add('hidden')
     },
@@ -174,11 +225,16 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
     restarted() {
       if (!teamId) return
       result = null
+      resend.length = 0
+      sentKinds.clear()
       resync()
     },
     // Your lay of piece `id` (already launched here); kind 0 plain .. 3 rainbow.
     sent(id, kind = 0) {
-      if (teamId) send('lay', { id, kind })
+      if (!teamId) return
+      sentKinds.set(id, { kind, at: performance.now() })
+      if (resend.length || !net.connected) resend.push({ id, kind }) // keep the order: earlier ones go first
+      else send('lay', { id, kind })
     },
     // You are working (grabbing bricks): keeps the idle check off.
     busy() {
@@ -204,7 +260,35 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
     },
     update(dt) {
       const s = site()
-      if (!teamId || !s) return
+      if (!teamId) return
+      if (!s || mySlot(s) < 0) {
+        // This session isn't in the team (a dropped connection): ask for the slot back.
+        if (s || net.connected) rejoin()
+        return
+      }
+      rejoinAt = 0
+      // Lays the server missed while this player was away: one at a time (its per-member lay limit).
+      if (resend.length && s.phase === 'building' && performance.now() - resendAt > 40) {
+        resendAt = performance.now()
+        const r = resend.shift()
+        if (!s.laid.includes(r.id)) {
+          send('lay', r)
+          const p = sentKinds.get(r.id)
+          if (p) p.at = performance.now()
+        }
+      }
+      // Confirmed lays drop out; one still missing after 4 s goes again.
+      const now = performance.now()
+      if (sentKinds.size && now - checkAt > 1000) {
+        checkAt = now
+        for (const [id, p] of sentKinds) {
+          if (s.laid.includes(id)) sentKinds.delete(id)
+          else if (now - p.at > 4000 && !resend.some((r) => r.id === id)) {
+            p.at = now
+            resend.push({ id, kind: p.kind })
+          }
+        }
+      }
       // The plan's shape, once (the first member's starts the build; layers are the gate steps).
       if (!planSent) {
         const shape = house.planShape()

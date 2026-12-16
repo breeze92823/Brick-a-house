@@ -62,6 +62,7 @@ export function createLobbyPanel({ onConfig, onLeave, toast = () => {} }) {
 
   let state = null
   let key = ''
+  let shownBar = ''
   let picFor = ''
   let draft = { difficulty: 'normal' } // the host's pick before the mode is sent
 
@@ -143,7 +144,8 @@ export function createLobbyPanel({ onConfig, onLeave, toast = () => {} }) {
       frac = sec / LOBBY.startSeconds
     }
     if (statusEl.textContent !== text) statusEl.textContent = text
-    barEl.style.width = `${Math.max(0, Math.min(1, frac)) * 100}%`
+    const w = `${(Math.max(0, Math.min(1, frac)) * 100).toFixed(1)}%`
+    if (w !== shownBar) barEl.style.width = shownBar = w
   }
 
   function send(cfg) {

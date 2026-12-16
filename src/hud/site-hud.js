@@ -37,7 +37,7 @@ function el(tag, cls, html = '') {
 const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
 const short = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${+(n / 1e3).toFixed(n >= 1e5 ? 0 : 1)}K` : `${Math.floor(n)}`)
 
-export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
+export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext, onTutorialSkip }) {
   const root = el('div', 'hud site-hud hidden')
   document.body.appendChild(root)
   bloxity.onReservedAreas((areas) => {
@@ -62,7 +62,7 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
     sfx.click()
     onNext?.(nextKind)
   })
-  const bar = el('div', 'build-bar', `<div class="label outline">HOUSE BUILT <b>0%</b></div>
+  const bar = el('div', 'build-bar', `<div class="label outline">HOUSE BUILT <b>0%</b><small class="laid"></small></div>
     <div class="track"><span class="brick">${PILE_ICON}</span><i class="fill"></i><i class="shine"></i></div>`)
   const foot = el('div', 'panel-foot')
   const objective = el('div', 'objective outline', 'GRAB A BRICK')
@@ -72,6 +72,7 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
   const track = bar.querySelector('.track')
   const fill = bar.querySelector('.fill')
   const pctEl = bar.querySelector('b')
+  const laidEl = bar.querySelector('.laid')
   const markers = []
   for (const [k, icon] of [[0.25, ICON.coin], [0.5, ICON.coin], [0.75, ICON.coin], [1, ICON.egg]]) {
     const m = el('span', 'marker', `<span class="tick"></span><span class="mico">${icon}</span>`)
@@ -179,6 +180,12 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
   const ringShrink = ring.querySelector('.tr-shrink')
   let ringOn = false
   let ringHot = false
+  let ringBonus = false
+  let ringPos = ''
+  let ringScale = ''
+  let aimOn = null
+  let pointerOn = null
+  let pointerT = ''
   const gradeWrap = el('div', 'grade-pop', '<span class="gp-txt outline"></span>')
   const gradeTxt = gradeWrap.querySelector('.gp-txt')
   let gradeTimer = 0
@@ -198,6 +205,19 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
   let rewardTimer = 0
   let rewardSum = 0 // plain bricks laid in quick succession add up in one pop
 
+  // Tutorial card (TUTORIAL in config): step n of N, what to do, a SKIP button.
+  const tut = el('div', 'tut-card', `<div class="tut-head"><span class="tut-step outline"></span><span class="tut-dots"></span><button class="tut-skip" type="button">SKIP</button></div><div class="tut-title outline"></div><div class="tut-text"></div>`)
+  const tutStep = tut.querySelector('.tut-step')
+  const tutDots = tut.querySelector('.tut-dots')
+  const tutTitle = tut.querySelector('.tut-title')
+  const tutText = tut.querySelector('.tut-text')
+  let shownTut = ''
+  tut.addEventListener('pointerdown', (e) => e.stopPropagation())
+  tut.querySelector('.tut-skip').addEventListener('click', () => {
+    sfx.click()
+    onTutorialSkip?.()
+  })
+
   // Full-screen flash for shiny landings (gold / diamond / rainbow).
   const flash = el('div', 'screen-flash')
   // Letterbox bars for the finale camera, with the skip hint in the bottom one.
@@ -205,7 +225,7 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
   const barTop = el('div', 'letterbox top')
   const barBottom = el('div', 'letterbox bottom', `<span class="skip outline">${touchSkip ? 'TAP' : 'PRESS ANY KEY'} TO SKIP</span>`)
 
-  root.append(flash, barTop, barBottom, crosshair, panel, hubBtn, carry, hotbar, grab, dropBtn, pointer, exit, banner, ring, gradeWrap, combo, reward, end)
+  root.append(flash, barTop, barBottom, crosshair, panel, hubBtn, carry, hotbar, grab, dropBtn, pointer, exit, banner, ring, gradeWrap, combo, reward, end, tut)
 
   const bump = (e) => {
     e.classList.remove('bump')
@@ -213,7 +233,9 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
     e.classList.add('bump')
   }
 
-  let shownPct = -1
+  let shownPct = ''
+  let shownFill = ''
+  let shownLaid = ''
   let shownCarry = ''
   let shownTimer = ''
   let shownObjective = ''
@@ -227,7 +249,8 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
       root.classList.remove('hidden')
       end.classList.remove('on')
       markers.forEach((m) => m.classList.remove('hit'))
-      shownPct = -1
+      shownPct = ''
+      shownLaid = ''
     },
     hide() {
       root.classList.add('hidden')
@@ -240,12 +263,37 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
       objective.textContent = text
       objective.className = `objective outline ${kind}`
     },
-    setProgress(p) {
-      const pct = Math.floor(p * 100)
-      fill.style.width = `${p * 100}%`
+    // The tutorial card: null hides it, else { n (0-based), total, title, text (HTML, from config), wait }.
+    // `wait` = the step can't be done yet (text says what to do first).
+    tutorial(s) {
+      const key = s ? `${s.n}|${s.text}|${s.wait}` : ''
+      if (key === shownTut) return
+      const fresh = s && (!shownTut || shownTut.split('|')[0] !== String(s.n))
+      shownTut = key
+      tut.classList.toggle('on', !!s)
+      if (!s) return
+      tutStep.textContent = `TUTORIAL ${s.n + 1}/${s.total}`
+      tutDots.innerHTML = Array.from({ length: s.total }, (_, i) => `<i class="${i < s.n ? 'done' : i === s.n ? 'now' : ''}"></i>`).join('')
+      tutTitle.textContent = s.title
+      tutText.innerHTML = s.text
+      tut.classList.toggle('wait', !!s.wait)
+      if (fresh) bump(tut)
+    },
+    // p = 0..1; laid / total = blocks down of the whole plan (shown next to the percent, so every
+    // brick visibly counts even on a big house where one brick is a fraction of a percent).
+    setProgress(p, laid = -1, total = 0) {
+      // Under 10% one decimal (2 of 307 = 0.6%, not 0%); never 100% before the last block.
+      const pct = p <= 0 ? '0' : p >= 1 ? '100' : p < 0.1 ? Math.max(0.1, Math.floor(p * 1000) / 10).toFixed(1) : String(Math.min(99, Math.floor(p * 100)))
+      const w = p > 0 ? `max(10px, ${(p * 100).toFixed(1)}%)` : '0%' // the first brick shows in the bar
+      if (w !== shownFill) fill.style.width = shownFill = w
       if (pct !== shownPct) {
         shownPct = pct
         pctEl.textContent = `${pct}%`
+      }
+      const l = laid >= 0 && total > 0 ? `${laid}/${total}` : ''
+      if (l !== shownLaid) {
+        shownLaid = l
+        laidEl.textContent = l
       }
     },
     // Finale camera: letterbox bars in, the rest of the HUD (both layers) out.
@@ -279,7 +327,8 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
     // The timing ring at screen point (x, y): k = 0 just started .. 1 on the
     // slot; hot = inside the PERFECT window.
     ring(x, y, visible, k = 0, hot = false, bonus = false) {
-      ring.classList.toggle('bonus', bonus && visible)
+      const isBonus = bonus && visible
+      if (isBonus !== ringBonus) ring.classList.toggle('bonus', (ringBonus = isBonus))
       if (visible !== ringOn) {
         ringOn = visible
         ring.classList.toggle('on', visible)
@@ -291,8 +340,11 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
         }
         return
       }
-      ring.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`
-      ringShrink.style.transform = `scale(${(1 + (1 - Math.min(1, k)) * 2.2).toFixed(3)})`
+      // Only write transforms that changed (a resting ring costs no style work).
+      const pos = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`
+      if (pos !== ringPos) ring.style.transform = ringPos = pos
+      const sc = `scale(${(1 + (1 - Math.min(1, k)) * 2.2).toFixed(3)})`
+      if (sc !== ringScale) ringShrink.style.transform = ringScale = sc
       if (hot !== ringHot) {
         ringHot = hot
         ring.classList.toggle('hot', hot)
@@ -468,11 +520,13 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
     },
     // Crosshair lights up while it rests on a brick you can grab.
     setAim(on) {
-      crosshair.classList.toggle('on', on)
+      if (on !== aimOn) crosshair.classList.toggle('on', (aimOn = on))
     },
     pointer(x, y, visible, angle = 0) {
-      pointer.classList.toggle('on', visible)
-      if (visible) pointer.style.transform = `translate(${x}px, ${y}px) rotate(${angle}rad)`
+      if (visible !== pointerOn) pointer.classList.toggle('on', (pointerOn = visible))
+      if (!visible) return
+      const t = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) rotate(${angle.toFixed(3)}rad)`
+      if (t !== pointerT) pointer.style.transform = pointerT = t
     },
     exitCountdown(text) {
       const t = text ?? ''

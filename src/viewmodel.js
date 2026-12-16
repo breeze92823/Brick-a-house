@@ -35,6 +35,7 @@ function buildHand(side) {
 // inward. Carry: palms rolled in under the sides of the stack.
 const REST = [0.2, -0.25, -0.5, 1.2, 0.25, 0.3]
 const CARRY = [0.16, -0.34, -0.56, 0.35, 0.15, 1.2]
+const pose = [0, 0, 0, 0, 0, 0] // REST..CARRY blend, filled in place each frame
 
 export function createHands(camera) {
   const root = new Group()
@@ -78,11 +79,12 @@ export function createHands(camera) {
       const wide = Math.max(0.55, Math.min(1.5, camera.aspect / 0.82))
       toss = Math.max(0, toss - dt * 6)
       const air = player.grounded ? 0 : Math.max(-0.06, Math.min(0.06, -player.velocity.y * 0.006))
+      for (let i = 0; i < 6; i++) pose[i] = REST[i] + (CARRY[i] - REST[i]) * carry // same for both hands
+      const p = pose
       for (const h of hands) {
         h.reach = Math.max(0, h.reach - dt * 7)
         const r = Math.sin(h.reach * Math.PI) // out and back
         const s = h.side
-        const p = REST.map((v, i) => v + (CARRY[i] - v) * carry)
         const bx = Math.sin(bob + (s > 0 ? 0 : Math.PI)) * 0.018 * moving
         const by = Math.abs(Math.cos(bob)) * 0.022 * moving + Math.sin(bob * 0.35) * 0.006
         h.pivot.position.set(s * p[0] * wide + bx + sway * 0.6, p[1] + by + air + r * 0.08 + toss * 0.05, p[2] - r * 0.22 - toss * 0.1)

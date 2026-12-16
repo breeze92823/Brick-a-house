@@ -137,6 +137,7 @@ export function removeBody(body) {
 // First fixed collider hit between two points, as a 0..1 fraction of the
 // segment (1 = clear). Crates, balls and the player never block it.
 const STATIC_ONLY = () => RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC | RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS
+let camRay = null
 export function segmentClear(ax, ay, az, bx, by, bz) {
   if (!world) return 1
   const dx = bx - ax
@@ -144,7 +145,15 @@ export function segmentClear(ax, ay, az, bx, by, bz) {
   const dz = bz - az
   const len = Math.hypot(dx, dy, dz)
   if (len < 1e-4) return 1
-  const r = new RAPIER.Ray({ x: ax, y: ay, z: az }, { x: dx / len, y: dy / len, z: dz / len })
+  // One Ray reused (the camera casts it every frame).
+  if (!camRay) camRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 })
+  const r = camRay
+  r.origin.x = ax
+  r.origin.y = ay
+  r.origin.z = az
+  r.dir.x = dx / len
+  r.dir.y = dy / len
+  r.dir.z = dz / len
   const hit = world.castRay(r, len, true, STATIC_ONLY())
   if (!hit) return 1
   return (hit.timeOfImpact ?? hit.toi) / len

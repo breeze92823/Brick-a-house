@@ -7,6 +7,7 @@ import {
   Float32BufferAttribute,
   Fog,
   HemisphereLight,
+  Matrix4,
   Mesh,
   PMREMGenerator,
   PointLight,
@@ -109,7 +110,9 @@ export function createLighting(scene, renderer, preset) {
   sun.castShadow = preset.shadows
   sun.shadow.mapSize.set(preset.shadowMap, preset.shadowMap)
   const r = LIGHT.shadowRange
-  Object.assign(sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 1, far: 220 })
+  // Depth: from the sun (sunDistance away) to past the far corner of the box on the
+  // ground, with room to spare for the low moon.
+  Object.assign(sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 1, far: LIGHT.sunDistance + r * 2 })
   sun.shadow.bias = -0.0004
   sun.shadow.normalBias = 0.03
   scene.add(hemi, sun, sun.target)
@@ -146,6 +149,14 @@ export function createLighting(scene, renderer, preset) {
   const tmpA = new Vector3()
   const tmpB = new Vector3()
   const c = new Color()
+  // Shadow texel snapping: the shadow box follows the player in whole shadow-map
+  // texels (measured in the sun's own view), so shadow edges stay put instead of
+  // crawling and shimmering as you walk.
+  const sunBasis = new Matrix4() // sun view -> world (rotation only)
+  const sunBasisInv = new Matrix4()
+  const origin = new Vector3()
+  const up = new Vector3(0, 1, 0)
+  const snapped = new Vector3()
   const lerp = (a, b, t) => a + (b - a) * t
   const mix = (key, out) => out.set(D[key]).lerp(c.set(N[key]), night)
 
@@ -212,8 +223,17 @@ export function createLighting(scene, renderer, preset) {
       }
       sky.position.set(focus.x, 0, focus.z)
       stars.position.copy(sky.position)
-      sun.position.set(focus.x + dir.x * 90, focus.y + dir.y * 90, focus.z + dir.z * 90)
-      sun.target.position.set(focus.x, focus.y, focus.z)
+      // Same basis the shadow camera gets from lookAt(sun -> target): z along dir.
+      sunBasis.lookAt(dir, origin, up)
+      sunBasisInv.copy(sunBasis).transpose()
+      const texel = (2 * r) / sun.shadow.mapSize.x
+      snapped.copy(focus).applyMatrix4(sunBasisInv)
+      snapped.x = Math.round(snapped.x / texel) * texel
+      snapped.y = Math.round(snapped.y / texel) * texel
+      snapped.applyMatrix4(sunBasis)
+      const d = LIGHT.sunDistance
+      sun.position.set(snapped.x + dir.x * d, snapped.y + dir.y * d, snapped.z + dir.z * d)
+      sun.target.position.copy(snapped)
       sun.target.updateMatrixWorld()
     },
   }

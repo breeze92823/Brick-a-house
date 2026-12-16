@@ -1,5 +1,5 @@
 import { ACESFilmicToneMapping, Clock, Group, PCFSoftShadowMap, PerspectiveCamera, Scene, SRGBColorSpace, Vector3, WebGLRenderer } from 'three'
-import { CAMERA, graphicsPreset, MODE_SWITCHING, PHYSICS, RENDER, SITE, SPAWN, SPAWN_FACING, WORLD_MODES } from './config.js'
+import { CAMERA, FRAME_CAP, graphicsPreset, MODE_SWITCHING, PHYSICS, RENDER, SITE, SPAWN, SPAWN_FACING, WORLD_MODES } from './config.js'
 import * as bloxity from './bloxity.js'
 import { inputState, install as installInput, onKey } from './input.js'
 import { installTouch } from './touch.js'
@@ -28,12 +28,16 @@ import { createLobbyPanel } from './hud/lobby.js'
 import { createRemotePlayers } from './remotePlayers.js'
 import { createIntegrations } from './integrations.js'
 import { setSyncToast } from './sync.js'
+import { createCuller } from './cull.js'
+import { createGovernor } from './governor.js'
+import { createPerfHud } from './perfhud.js'
 
 // Boot order: Bloxity SDK -> renderer -> Rapier (async wasm) -> ground + sky + lighting,
 // player body -> avatar (async, swaps in when ready) -> loop. The SDK is optional at every step.
 let lighting = null
 let renderer = null
 let postfx = null
+let governor = null
 
 // Settings come from the portal's settings menu (or their defaults offline).
 function applySetting(key, value) {
@@ -47,6 +51,7 @@ function applySetting(key, value) {
     postfx?.configure(next)
     setNeonBloom(next.bloom)
     postfx?.setSize(window.innerWidth, window.innerHeight)
+    governor?.reset(next)
   }
 }
 bloxity.onSetting(applySetting)
@@ -86,6 +91,8 @@ bloxity.loadingStep('Starting physics')
 await initPhysics()
 
 lighting = createLighting(scene, renderer, preset)
+governor = createGovernor({ renderer, sun: lighting.sun, onResize: () => postfx.setSize(window.innerWidth, window.innerHeight) })
+governor.reset(graphicsPreset(bloxity.settings.graphics_quality))
 createPlayerBody()
 syncYawToPlayer()
 installUnlock() // audio starts on the first tap / key
@@ -179,6 +186,7 @@ const siteHud = createSiteHud({
   onSmash: () => site.smash(),
   onSlot: (i) => site?.selectSlot(i),
   onNext: (kind) => (kind === 'hold' ? site?.buyHold() : kind === 'toss' ? site?.buyToss() : ui.open('tools')),
+  onTutorialSkip: () => site?.skipTutorial(),
 })
 site = createSite({ scene, camera, canvas: renderer.domElement, fx, ui, hud: siteHud, project, hands })
 setCollidersEnabled(site.colliders, false)
@@ -198,6 +206,7 @@ function goToSite(house, start = null) {
       setCollidersEnabled(hubColliders, false)
       setCollidersEnabled(site.colliders, true)
       site.enter(house.id, start?.difficulty, start)
+      warmShaders() // the house just built its meshes: compile them behind the fade
       // Teammates share a world, so they see each other on the site (each still builds their own
       // house until the shared site lands); solo players get one of their own.
       setWorld(start?.teamId ? `site-${start.teamId}` : `site-${net.sessionId || 'solo'}`)
@@ -332,6 +341,30 @@ for (const type of ['keydown', 'pointerdown']) {
   })
 }
 
+// --- Small-prop culling + debug readout ----------------------------------------------
+// Both worlds are built: register their small props (cull.js). F3 / ?debug shows the readout.
+const culler = createCuller(camera, renderer)
+culler.register(scene)
+const perfHud = createPerfHud({ renderer, governor, culler })
+onKey('F3', () => perfHud.toggle())
+
+// --- Shader warm-up -------------------------------------------------------------
+// A material's shader compiles the first time it is drawn, which freezes the game
+// for a moment (entering the site, the first firework...). Compiling every material
+// in the scene up front (hidden worlds included) moves that wait behind the loading
+// screen and the travel fade. Synchronous on purpose: compileAsync rejects nothing and
+// stalls for good when a material is swapped out before its shader is ready.
+let shadersWarm = false
+function warmShaders() {
+  try {
+    renderer.compile(scene, camera)
+  } catch (err) {
+    console.warn('[main] shader warm-up failed', err)
+  }
+  shadersWarm = true
+}
+warmShaders()
+
 // --- Loop -------------------------------------------------------------------
 const perf = { physics: 0 } // eased ms per frame spent stepping physics (dev readout)
 const clock = new Clock()
@@ -340,7 +373,17 @@ let readySince = 0
 let lastNight = 0
 let saveTimer = 0
 
-renderer.setAnimationLoop(() => {
+// Frame cap (FRAME_CAP, phones): frames are drawn on a fixed 60 Hz schedule, so a
+// 90/120 Hz screen draws every 2nd of 3 or every other refresh. The slack absorbs
+// refresh-timing jitter so a plain 60 Hz screen never drops a frame.
+const frameInterval = FRAME_CAP ? 1000 / FRAME_CAP : 0
+let nextFrameAt = 0
+
+renderer.setAnimationLoop((now) => {
+  if (frameInterval) {
+    if (now < nextFrameAt - frameInterval * 0.25) return
+    nextFrameAt = now > nextFrameAt + frameInterval ? now + frameInterval : nextFrameAt + frameInterval
+  }
   const dt = Math.min(clock.getDelta(), 0.1) // clamp huge frames (tab switch, breakpoint)
   const elapsed = clock.elapsedTime
   // An ad break holds the whole game still (integrations.js).
@@ -389,7 +432,10 @@ renderer.setAnimationLoop(() => {
   playerFx.update(dt, player)
   ui.update(dt)
   lighting.update(dt, playerGroup.position)
+  culler.update(dt)
+  governor.update(dt, !shownLoading && !travelling)
   postfx.render()
+  perfHud.update(dt)
 
   // Playtime counts while the tab is visible; saved every 15 s.
   profile.playtime += dt
@@ -399,10 +445,11 @@ renderer.setAnimationLoop(() => {
     flush()
   }
 
-  // Loading ends once the scene has drawn and the avatar has had its chance (max ~5 s).
+  // Loading ends once the scene has drawn, shaders are compiled and the avatar has had
+  // its chance (max ~5 s, ~8 s for slow shader compiles).
   if (shownLoading) {
     readySince += dt
-    if (avatarReady || readySince > 5) {
+    if ((avatarReady || readySince > 5) && (shadersWarm || readySince > 8)) {
       shownLoading = false
       bloxity.notifyFirstFrame()
     }
@@ -413,5 +460,5 @@ window.addEventListener('beforeunload', bloxity.teardown)
 
 // Dev-only console hook, e.g. __game.teleport(-24, 0, 6, Math.PI / 2)
 if (import.meta.env.DEV) {
-  window.__game = { net, remotes, player, scene, renderer, camera, postfx, perf, bodies: bodyCount, toggleMode, teleport, profile, ui, hub, site, goToSite: (id = 'cottage') => goToSite(hub.pads.pads.find((p) => p.house.id === id)?.house ?? hub.pads.pads[0].house), leaveSite }
+  window.__game = { governor, culler, net, remotes, player, scene, renderer, camera, postfx, perf, bodies: bodyCount, toggleMode, teleport, profile, ui, hub, site, goToSite: (id = 'cottage') => goToSite(hub.pads.pads.find((p) => p.house.id === id)?.house ?? hub.pads.pads[0].house), leaveSite }
 }

@@ -109,6 +109,8 @@
   font-size: clamp(13px, 2.3vmin, 22px);
   margin-bottom: 2px;
 }
+.build-bar .label .laid { margin-left: 0.5em; font-size: 0.72em; opacity: 0.85; }
+.build-bar .label .laid:empty { display: none; }
 .build-bar .track {
   position: relative;
   height: clamp(16px, 2.7vmin, 24px);
@@ -843,4 +845,65 @@ body:not(.touch-ui) .grab-btn.place { background: rgba(120, 90, 0, 0.55) !import
     right: calc(var(--safe-r) + var(--pad) + clamp(150px, 38vmin, 190px));
     bottom: calc(var(--safe-b) + var(--pad) + 4px);
   }
+}
+
+/* --- Tutorial card (TUTORIAL in config) ------------------------------------------------
+   Top centre, under the team strip; centred with margins (not a transform) so the bump works. */
+.tut-card {
+  /* Free band: right of Boxity's top-left toolbar (--tut-l), left of the panel (--tut-r). */
+  --tut-l: calc(var(--safe-l, 0px) + 220px);
+  --tut-r: calc(100vw - var(--safe-r) - var(--pad) * 2 - min(33vw, 420px));
+  position: absolute;
+  left: calc((var(--tut-l) + var(--tut-r)) / 2);
+  transform: translateX(-50%);
+  top: calc(var(--safe-t) + var(--pad) + 40px);
+  width: min(calc(var(--tut-r) - var(--tut-l) - 16px), 400px);
+  box-sizing: border-box;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px 10px;
+  border-radius: 14px;
+  border: 3px solid var(--ink);
+  background: linear-gradient(rgba(20, 32, 58, 0.92), rgba(12, 20, 38, 0.92));
+  box-shadow: 0 5px 0 rgba(0, 0, 0, 0.35), 0 10px 20px rgba(0, 0, 0, 0.3);
+  color: #fff;
+  pointer-events: auto;
+  touch-action: none;
+}
+.tut-card.on { display: flex; }
+.site-hud .tut-card.bump { animation: tut-bump 0.35s cubic-bezier(0.3, 1.8, 0.5, 1); }
+@keyframes tut-bump { 40% { transform: translateX(-50%) scale(1.08); } }
+.tut-head { display: flex; align-items: center; gap: 8px; }
+.tut-step { white-space: nowrap; font-weight: 700; font-size: clamp(12px, 1.8vmin, 15px); color: #ffd21f; }
+.tut-dots { display: flex; gap: 4px; flex: 1; }
+.tut-dots i { width: 9px; height: 9px; border-radius: 50%; background: rgba(255, 255, 255, 0.25); border: 1.5px solid var(--ink); }
+.tut-dots i.done { background: #38e06a; }
+.tut-dots i.now { background: #ffd21f; }
+.site-hud .tut-skip {
+  min-width: 44px;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.45);
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font: 700 12px 'Fredoka', system-ui, sans-serif;
+  cursor: pointer;
+}
+.tut-title { font-weight: 700; font-size: clamp(17px, 2.8vmin, 24px); color: #b6ff3a; line-height: 1.1; }
+.tut-card.wait .tut-title { color: #7fd8ff; }
+.tut-text { font-weight: 600; font-size: clamp(13px, 2vmin, 16px); line-height: 1.25; }
+.tut-text kbd { font-family: inherit; padding: 0 6px; border-radius: 6px; background: #fff; color: var(--ink); font-size: 0.9em; }
+/* Portrait / narrow: the panel spans the top with the menu row under it, so the card sits under both. */
+@media (max-width: 760px) and (orientation: portrait) {
+  /* Under the menu row (hud.css) that sits under the panel; full width, as nothing runs down the edges. */
+  .tut-card { top: calc(var(--panel-bottom, 200px) + 76px); left: calc(var(--safe-l) + var(--pad)); transform: none; width: min(calc(100vw - var(--safe-l) - var(--safe-r) - var(--pad) * 2), 380px); }
+  .site-hud .tut-card.bump { animation: site-bump 0.35s cubic-bezier(0.3, 1.8, 0.5, 1); }
+}
+/* Short landscape: the panel fills the top right; the card centres in the area left of it. */
+@media (max-height: 520px) {
+  .tut-card { --tut-r: calc(100vw - var(--safe-r) - var(--pad) * 2 - min(42vw, 330px)); top: calc(var(--safe-t) + 58px); padding: 5px 10px 7px; }
+  .tut-title { font-size: 15px; }
+  .tut-text { font-size: 12px; }
 }

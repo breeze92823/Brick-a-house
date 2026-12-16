@@ -12,7 +12,7 @@ import {
   Raycaster,
   Vector2,
 } from 'three'
-import { BUILD_PADS, COARSE_POINTER, LOBBY, MACHINES, SITE, SITE_HOUSES, TOOLS } from '../config.js'
+import { BUILD_PADS, COARSE_POINTER, LOBBY, MACHINES, SITE, SITE_HOUSES, TOOLS, TUTORIAL } from '../config.js'
 import { bake } from '../bake.js'
 import { collectColliders } from '../physics.js'
 import { onKey, isHeld, isLocked } from '../input.js'
@@ -372,6 +372,28 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     return tool ? { kind: 'tool', name: tool.name.toUpperCase(), rest: 'AT THE TOOL SHOP!', price: tool.price } : null
   }
 
+  // --- Tutorial (TUTORIAL in config): profile.tutorial = steps finished ---
+  const TUT = TUTORIAL.steps
+  const tutStep = () => ((profile.tutorial ?? 0) < TUT.length ? TUT[profile.tutorial ?? 0].id : null)
+  // The step `id` is done: on to the next one (the last pays TUTORIAL.reward Coins).
+  function tutPass(id) {
+    if (tutStep() !== id) return
+    profile.tutorial = (profile.tutorial ?? 0) + 1
+    if (profile.tutorial >= TUT.length) {
+      const got = giveCoins(TUTORIAL.reward, 'tutorial')
+      sfx.levelUp()
+      ui.toast(`TUTORIAL COMPLETE! +${got} coins`, 'gold')
+      ui.flyCoins(carry.root.position.x, 1.6, carry.root.position.z, 6)
+    } else sfx.join()
+    changed({ type: 'tutorial', step: profile.tutorial })
+  }
+  function skipTutorial() {
+    if (tutStep() === null) return
+    profile.tutorial = TUT.length
+    changed({ type: 'tutorial', step: profile.tutorial })
+    hud.tutorial(null)
+  }
+
   // --- Team Stack ---
   // DROP: your plain bricks fly onto the pallet (shiny ones stay in your hands: they pay more laid).
   function dropToStack() {
@@ -401,6 +423,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     })
     profile.dropped = (profile.dropped ?? 0) + n
     changed({ type: 'stack', amount: n })
+    tutPass('drop')
     ui.floatText(`+${n} ON THE STACK`, stack.x, 1.6, stack.z, '#ffe066')
   }
   // GRAB at the stack: as many as your tool grabs, flying from the pallet into your hands.
@@ -440,6 +463,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       grabMesh.instanceColor.needsUpdate = true
     }
     if (n > 0) {
+      tutPass('take')
       hands?.grab()
       sfx.grab(carry.count + incoming, 0)
       fx.burst('dust', stack.x, 0.6, stack.z, { count: 2, color: '#d9c4a0', power: 0.5 })
@@ -690,6 +714,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     }
     if (!brick) return
     bricksLaid++
+    tutPass('lay')
     const n = 1
     const specialColor = brick.kind ? brick.color : null
     // This brick's melody note belongs to the stage its first piece is in.
@@ -1035,6 +1060,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     selectSlot,
     buyHold: () => active && buyHold(),
     buyToss: () => active && buyToss(),
+    skipTutorial,
     // Called while the screen is faded out.
     // difficulty: a LOBBY.difficulties id (the team's pick), 'normal' when solo offline.
     // teamStart: the server's `startGame` for a team (shared build), null for a solo offline build.
@@ -1052,6 +1078,11 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       houseTarget.x = house.center.x
       houseTarget.z = house.center.z + spec.d / 2 + 0.3 + SITE.house.margin * 0.55
       houseTarget.y = 2.6
+      // Built a house before: grab + lay are known, the tutorial starts at the Team Stack.
+      if ((profile.tutorial ?? 0) < TUTORIAL.veteranFrom && profile.housesBuilt > 0) {
+        profile.tutorial = TUTORIAL.veteranFrom
+        changed({ type: 'tutorial', step: profile.tutorial })
+      }
       start()
       team.begin(teamStart)
       hud.setHotbar(hotbarSlots(), currentTool().id)
@@ -1255,7 +1286,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
 
       // Milestones + completion.
       const prog = house.progress
-      hud.setProgress(prog)
+      hud.setProgress(prog, house.landed, house.launched + house.remaining)
       SITE.milestones.forEach((mk, i) => {
         if (!hits[i] && prog >= mk) {
           hits[i] = true
@@ -1282,7 +1313,31 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
         hud.setHotbar(hotbarSlots(), currentTool().id)
       }
       let target = null
-      if (done) hud.setObjective(...(!smashed ? ['HOUSE COMPLETE!', 'done'] : house.debrisGone ? ['SMASH!', 'full'] : ['SMASHED! KICK THE BRICKS AROUND', 'done']))
+      // Tutorial card; on the Team Stack steps it also takes over the objective + guide arrow.
+      let tutObj = null
+      let tutTarget = null
+      const tid = done ? null : tutStep()
+      if (tid === 'grab' && have >= Math.min(TUTORIAL.grab, cap)) tutPass('grab')
+      else if (tid === 'lay' && waitingFor && have > 0) tutPass('lay') // nothing of yours to lay: on to the stack
+      else if (tid === 'drop' && stackCount() >= STACK.capacity) tutPass('drop') // full: nothing to drop on
+      else if (tid === 'take' && stackCount() <= 0) tutPass('take') // emptied by teammates
+      const tNow = done ? null : tutStep()
+      if (tNow) {
+        const s = TUT[profile.tutorial]
+        const wait = (tNow === 'drop' && carry.plain <= 0) || (tNow === 'take' && !room)
+        hud.tutorial({ n: profile.tutorial, total: TUT.length, title: s.title, text: wait ? s.need : touchUi ? s.touch : s.desk, wait })
+        if (tNow === 'drop' && !wait) {
+          tutObj = nearStack ? [touchUi ? 'TAP DROP TO UNLOAD YOUR BRICKS' : 'PRESS Q TO DROP YOUR BRICKS', 'go'] : ['TAKE YOUR BRICKS TO THE TEAM STACK', 'go']
+          tutTarget = nearStack ? null : stackTarget
+        } else if (tNow === 'take' && !wait) {
+          tutObj = [nearStack ? (touchUi ? 'TAP GRAB FOR TEAM STACK BRICKS' : 'HOLD E OR CLICK: GRAB FROM THE TEAM STACK') : 'GRAB BRICKS FROM THE TEAM STACK', 'go']
+          tutTarget = nearStack ? null : stackTarget
+        }
+      } else hud.tutorial(null)
+      if (tutObj) {
+        hud.setObjective(...tutObj)
+        target = tutTarget
+      } else if (done) hud.setObjective(...(!smashed ? ['HOUSE COMPLETE!', 'done'] : house.debrisGone ? ['SMASH!', 'full'] : ['SMASHED! KICK THE BRICKS AROUND', 'done']))
       else if (waitingFor && have > 0) {
         // Nothing of yours to lay right now: help by stocking the Team Stack.
         const who = waitingFor.length ? `WAITING FOR ${waitingFor.join(', ').toUpperCase()}` : 'WAITING FOR THE TEAM'

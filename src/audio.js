@@ -580,11 +580,14 @@ export function createHum() {
   let osc2 = null
   let gain = null
   let filter = null
+  let lastVol = -1 // last targets queued (-1 = none yet)
+  let lastPitch = -1
   return {
     set(vol, pitch = 1) {
       if (!ctx) return
       if (!sfxOn) {
-        if (gain) gain.gain.setTargetAtTime(0, ctx.currentTime, 0.1)
+        if (gain && lastVol !== 0) gain.gain.setTargetAtTime(0, ctx.currentTime, 0.1)
+        lastVol = 0
         return
       }
       if (!osc) {
@@ -603,10 +606,16 @@ export function createHum() {
         osc.start()
         osc2.start()
       }
+      // Called every frame: queue new automation only when the target moves, or the
+      // AudioParam timelines grow by three events a frame for nothing.
+      const v = Math.max(0, vol)
+      if (Math.abs(v - lastVol) < 0.01 && Math.abs(pitch - lastPitch) < 0.01) return
+      lastVol = v
+      lastPitch = pitch
       const t = ctx.currentTime
       osc.frequency.setTargetAtTime(48 * pitch, t, 0.15)
       osc2.frequency.setTargetAtTime(97 * pitch, t, 0.15)
-      gain.gain.setTargetAtTime(Math.max(0, vol) * 0.12, t, 0.12)
+      gain.gain.setTargetAtTime(v * 0.12, t, 0.12)
     },
   }
 }

@@ -22,9 +22,12 @@ export const NET = {
   airborneVy: 1.6, // m/s of eased vertical speed above which a remote plays the airborne pose
   maxDrawn: coarseEarly() ? 10 : 24, // nearest remotes drawn; the rest stay hidden
   maxPets: coarseEarly() ? 6 : 12, // of those, the nearest whose pet is drawn too (a pet is ~15 meshes)
+  animFar: 30, // m: remotes further than this animate every `animFarEvery` frames (with the summed dt)
+  animFarEvery: 3,
   labelY: 2.45, // m over the feet
   labelH: 0.5, // m tall name tag
   labelColor: '#ffffff',
+  labelFar: 70, // m: past this a name tag is a few pixels tall and is not drawn
 }
 function coarseEarly() {
   return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
@@ -64,7 +67,9 @@ export const MODE_SWITCHING = false
 export const PHYSICS = {
   gravity: -22, // m/s^2 for dynamic bodies and the player
   fixedStep: 1 / 60, // s per physics tick; rendering interpolates between ticks
-  maxSubSteps: 5, // a long frame never runs more ticks than this
+  // A long frame never runs more ticks than this. Phones keep it low: on a slow
+  // phone, extra catch-up ticks make the next frame slower still (a spiral).
+  maxSubSteps: coarseEarly() ? 3 : 5,
   walkSpeed: 8, // m/s
   sprintSpeed: 14, // m/s with Shift held
   accel: 70, // m/s^2 toward the target velocity on the ground
@@ -84,7 +89,9 @@ export const PLAYER_DIMS = { radius: 0.75, height: 1.8 } // capsule the characte
 
 // --- Look ------------------------------------------------------------------
 export const RENDER = { exposure: 1.0 }
-export const FOG = { near: 170, far: 650 }
+// Phones fade the horizon in a little sooner (the island is ~150 m across, so the
+// play area looks the same); nothing past the fog is drawn (CAMERA.far).
+export const FOG = coarseEarly() ? { near: 140, far: 480 } : { near: 170, far: 650 }
 // The two lighting moods lighting.js blends between (key N toggles).
 export const TIME_OF_DAY = {
   transition: 2.5, // s to blend day <-> night
@@ -122,7 +129,11 @@ export const TIME_OF_DAY = {
   },
 }
 export const LIGHT = {
-  shadowRange: 40, // half-width of the sun's shadow box around the player
+  // Half-width of the sun's shadow box around the player. Phones use a smaller
+  // shadow map (MOBILE_GRAPHICS_CAP), so their box shrinks to match: shadows near
+  // the player stay as sharp as on desktop.
+  shadowRange: coarseEarly() ? 24 : 40,
+  sunDistance: 90, // m from the player to the sun's shadow camera
   lampColor: '#ffb35c',
   lampDistance: 22,
 }
@@ -156,6 +167,32 @@ export const NEON = { k: 3.5, plainMax: 1.2 }
 // is a full-screen multi-pass blur, so it stays off on phones).
 export const COARSE_POINTER = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
 export const DEFAULT_GRAPHICS = COARSE_POINTER ? 'Medium' : 'High'
+// Performance governor (main.js): only while frames stay slow does it step down,
+// one rung at a time, and it climbs back once they recover. Rung 1 redraws the
+// sun's shadow map every other frame; each later rung lowers the pixel ratio by
+// `dprStep`, never under `minDpr` (CSS pixels). The preset itself never changes.
+export const GOVERNOR = {
+  slowMs: 21, // eased frame time above this counts as slow (under ~48 fps)
+  fastMs: 18, // ... and under this as fine again
+  slowFor: 1.5, // s of slow frames before stepping down
+  fastFor: 8, // s of fine frames before stepping back up (doubles after each bounce, max 64 s)
+  dprStep: 0.25,
+  minDpr: 1,
+}
+// Screen-size culling of small props (cull.js): hidden once smaller than this on screen.
+export const CULL = {
+  every: 0.2, // s between checks
+  spritePx: 6, // px tall: a sign or name tag this small cannot be read
+  meshPx: 3, // px across for small meshes
+  maxRadius: 2.5, // m: only props smaller than this are ever culled (big ones always draw)
+  layer: 31, // the camera never draws this layer
+}
+// Texture anisotropy for the procedural textures (textures.js); phones sample
+// fewer taps for the same look at this game's viewing angles.
+export const ANISOTROPY = coarseEarly() ? 4 : 8
+// Phones render at most this many frames per second (0 = no cap). 90/120 Hz phones
+// otherwise heat up and throttle within minutes, and the game then stutters.
+export const FRAME_CAP = COARSE_POINTER ? 60 : 0
 export const MOBILE_GRAPHICS_CAP = { dpr: 1.5, shadowMap: 1024, particles: 0.6 }
 
 // The preset to render with on this device.
@@ -177,7 +214,10 @@ export const TOUCH = {
 export const CAMERA = {
   fov: 70,
   near: 0.1,
-  far: 1200,
+  // Just past full fog (FOG.far) and the sky dome (radius 500 m around the player,
+  // lighting.js): anything further is invisible anyway. A tighter far plane also
+  // gives the depth buffer more precision up close.
+  far: coarseEarly() ? 560 : 720,
   startPitch: 0.14, // radians above the horizon (low chase cam)
   minPitch: -0.35,
   maxPitch: 1.25,
@@ -531,6 +571,22 @@ export const REBIRTH = { needWins: 40, perRebirth: 40, bonus: 0.25, startCoins: 
 
 // Easy at first: hub buttons and offers appear as you build (houses built).
 export const UNLOCKS = { pets: 1, crate: 2, rebirthHint: 10 } // houses built before PETS / the crate show, and before the Rebirth panel is shown early
+
+// Build-site tutorial: a card that walks a new player through the loop, one step at a time
+// (profile.tutorial = steps finished). Players who have built a house before start at `veteranFrom`
+// (they know grab + lay: only the Team Stack is new). `grab` = bricks in hand to pass step 1;
+// `reward` = Coins for finishing it (never premium currency). Text per input: desktop / touch.
+export const TUTORIAL = {
+  grab: 3,
+  reward: 150,
+  veteranFrom: 2,
+  steps: [
+    { id: 'grab', title: 'GRAB BRICKS', desk: 'Walk to the brick pile. Click a brick, or hold <kbd>E</kbd>', touch: 'Walk to the brick pile. Tap a brick, or hold GRAB' },
+    { id: 'lay', title: 'LAY A BRICK', desk: 'Aim at a glowing spot on the house and click', touch: 'Aim at a glowing spot on the house and tap PLACE' },
+    { id: 'drop', title: 'DROP BRICKS', desk: 'At the yellow TEAM STACK pallet, press <kbd>Q</kbd> to drop your bricks', touch: 'At the yellow TEAM STACK pallet, tap DROP to drop your bricks', need: 'Grab some plain bricks first, then bring them to the TEAM STACK' },
+    { id: 'take', title: 'PICK THEM BACK UP', desk: 'At the TEAM STACK, click or hold <kbd>E</kbd> to grab bricks', touch: 'At the TEAM STACK, tap GRAB to grab bricks', need: 'Make room in your hands first: lay a brick on the house' },
+  ],
+}
 
 // Machines (garage): build faster once build mode lands. Coins only.
 export const MACHINES = [

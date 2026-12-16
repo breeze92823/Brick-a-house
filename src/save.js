@@ -41,6 +41,7 @@ const fresh = () => ({
   shinies: 0,
   dropped: 0,
   stars: 0,
+  tutorial: 0, // build-site tutorial steps finished (TUTORIAL.steps.length = done or skipped)
   questRound: [0, 0, 0], // per quest slot: quests claimed
   questBase: [0, 0, 0], // per quest slot: its stat when the current quest began
   music: true,

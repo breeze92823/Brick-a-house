@@ -89,21 +89,47 @@ export function createIntegrations({ ui, playerGroup, remotes, getAnimator, onPa
 
   // Remote players' clips, resolved once per id.
   const clips = new Map()
+  const emoteClips = new Map()
+  const walkClips = new Map()
   function clip(kind, id) {
     if (!id) return null
+    const cache = kind === 'emote' ? emoteClips : walkClips // no key string built per frame
+    if (cache.has(id)) return cache.get(id)
     const key = `${kind}:${id}`
     if (!clips.has(key)) {
       clips.set(key, null)
-      ;(kind === 'emote' ? bloxity.emoteClip(id) : bloxity.walkClip(id)).then((c) => clips.set(key, c))
+      ;(kind === 'emote' ? bloxity.emoteClip(id) : bloxity.walkClip(id)).then((c) => {
+        clips.set(key, c)
+        cache.set(id, c)
+      })
     }
     return clips.get(key)
   }
+  // The walk id inside a remote's look JSON, parsed once per JSON string (looks rarely change).
+  let lastJson = null
+  let lastWalkId = null
   function walkIdOf(json) {
+    if (json === lastJson) return lastWalkId
+    lastJson = json
     try {
-      return JSON.parse(json).equipped.walkId
+      lastWalkId = JSON.parse(json).equipped.walkId
     } catch {
-      return null
+      lastWalkId = null
     }
+    return lastWalkId
+  }
+  // Per remote: re-parse its look only when the JSON string changes.
+  function remoteWalkId(r) {
+    if (r.walkJson !== r.state.avatar) {
+      r.walkJson = r.state.avatar
+      r.walkId = walkIdOf(r.walkJson)
+    }
+    return r.walkId
+  }
+  function applyRemoteClips(r) {
+    if (!r.animator) return
+    r.animator.emote = clip('emote', r.state.emote)
+    r.animator.walk = clip('walk', remoteWalkId(r))
   }
 
   // --- Room roster + ad screens -------------------------------------------------
@@ -145,11 +171,7 @@ export function createIntegrations({ ui, playerGroup, remotes, getAnimator, onPa
         animator.emote = emote
         animator.walk = walk
       }
-      remotes.each((r) => {
-        if (!r.animator) return
-        r.animator.emote = clip('emote', r.state.emote)
-        r.animator.walk = clip('walk', walkIdOf(r.state.avatar))
-      })
+      remotes.each(applyRemoteClips)
       slow -= dt
       if (slow <= 0) {
         slow = SLOW_EVERY
