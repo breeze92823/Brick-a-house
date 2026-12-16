@@ -11,6 +11,7 @@ import * as bloxity from './bloxity.js'
 export const net = {
   room: null,
   connected: false,
+  replaced: false, // the account was taken over by another tab or device (see waitToTakeBack)
   get sessionId() {
     return this.room?.sessionId ?? null
   },
@@ -164,17 +165,34 @@ function attach(room, relayRoomId) {
   // Handed to whoever listens (onNet): sync.js, hub/pads.js, site/teamBuild.js, rewards.js.
   const types = ['progress', 'noProgress', 'saved', 'serverError', 'dailyResult', 'spinResult', 'padDenied', 'lobbyEnded', 'startGame', 'events', 'adResult', 'videoState', 'layDenied', 'siteDenied', 'siteComplete', 'afkWarn', 'afkDropped']
   for (const type of types) room.onMessage(type, (m) => emit(type, m))
-  room.onLeave(() => {
+  let replaced = false
+  room.onMessage('replaced', () => (replaced = true))
+  room.onLeave((code, reason) => {
     if (net.room !== room) return
     net.room = null
     net.connected = false
     bloxity.updateRoom('')
+    // The same account joined from another tab or device. Reconnecting now would evict that one,
+    // which would then evict this one, back and forth: wait until the player plays here again.
+    net.replaced = replaced || reason === 'replaced'
     emit('connection', false)
-    setTimeout(connect, 3000) // keep trying; solo play is unaffected meanwhile
+    if (net.replaced) waitToTakeBack()
+    else setTimeout(connect, 3000) // keep trying; solo play is unaffected meanwhile
   })
   // Friend invites from the portal land in this room.
   bloxity.updateRoom(relayRoomId ? `${relayRoomId}~${room.roomId}` : room.roomId)
   emit('connection', true)
+}
+
+// After `replaced`: the first click, tap or key press in this tab takes the account back.
+const TAKE_BACK = ['pointerdown', 'keydown']
+function waitToTakeBack() {
+  for (const type of TAKE_BACK) window.addEventListener(type, takeBack, true)
+}
+function takeBack() {
+  for (const type of TAKE_BACK) window.removeEventListener(type, takeBack, true)
+  net.replaced = false
+  connect()
 }
 
 const canResolve = () => bloxity.canResolveServer()
@@ -220,7 +238,7 @@ export function initNet() {
   if (!hasServer()) return console.info('[net] no server configured; playing solo')
   bloxity.subscribeAuth((s) => {
     if (!s.ready) return
-    if (!net.connected) return void connect()
+    if (!net.connected) return void (net.replaced || connect()) // replaced: waits for takeBack
     syncAvatar()
     const id = identity()
     if (id.userId === sentId) return send('identify', { username: id.username, pfp: bloxity.getPfp() })

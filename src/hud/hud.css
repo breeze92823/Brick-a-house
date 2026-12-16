@@ -595,6 +595,10 @@
   justify-content: center;
   flex-direction: column;
   gap: 14px;
+  /* The 'results' ad screen puts a banner across the bottom middle: centre the card higher
+     so its button stays clear of it (a tap anywhere also closes, see hud.js tapAnywhere). */
+  padding-bottom: clamp(0px, 32dvh, 280px);
+  box-sizing: border-box;
   background: radial-gradient(circle, rgba(16, 32, 58, 0.55), rgba(16, 32, 58, 0.85));
   pointer-events: auto;
   animation: fade-in 0.25s ease-out;
@@ -623,6 +627,23 @@
 .reward-card .art { width: clamp(110px, 26vmin, 190px); height: clamp(110px, 26vmin, 190px); animation: idle-bob 2s ease-in-out infinite; }
 .reward-card h2 { margin: 0; font-size: clamp(30px, 7vmin, 60px); }
 .reward-card p { margin: 0; font-size: clamp(18px, 3.4vmin, 28px); font-weight: 700; }
+.overlay .tap-hint {
+  position: absolute;
+  top: calc(var(--res-bottom) + 12px);
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: clamp(15px, 2.6vmin, 20px);
+  font-weight: 700;
+  color: #fff;
+  opacity: 0;
+  animation: hint-pulse 1.6s ease-in-out 1s infinite;
+  pointer-events: none;
+}
+@keyframes hint-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+@media (max-height: 520px) {
+  .overlay { padding-bottom: 0; }
+}
 @keyframes reward-pop { from { transform: scale(0.2) rotate(-12deg); opacity: 0; } }
 .egg {
   position: relative;

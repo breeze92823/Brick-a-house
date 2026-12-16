@@ -375,8 +375,7 @@ function openingParts(op) {
 // the current slot, which has its own yellow mesh) and from uGhostEnd on are
 // hidden. Pale, see-through yellow; overlapping faces read brighter at the ends.
 function ghostMaterial(uniforms) {
-  // White: each instance's colour (ghost.setColorAt) is the hologram colour, so a team build can tint
-  // teammates' pieces in their colour (house.setTeam); solo every piece is SITE.colors.ghost.
+  // White: each instance's colour (ghost.setColorAt) is the hologram colour, SITE.colors.ghost.
   const m = new MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.5, depthWrite: false, side: DoubleSide })
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uSlot1 = uniforms.uSlot1
@@ -412,8 +411,6 @@ export function createHouse(root, fx) {
   let hover = false
   let boxes = null // per piece world AABB: minX, minY, minZ, maxX, maxY, maxZ
   let posOf = null // piece id -> its current index in plan.pieces (pickSlot swaps pieces)
-  // Team build (setTeam): { mine(id), tint(id) -> Color | null }; null = solo (every piece is yours).
-  let team = null
   const ghostColor = new Color(SITE.colors.ghost)
   let slotEnd = 0
   const ghostMat = ghostMaterial(uniforms)
@@ -927,7 +924,6 @@ export function createHouse(root, fx) {
       let best = -1
       let bestT = Infinity
       for (let i = launched; i < end; i++) {
-        if (team && !team.mine(plan.pieces[i].id)) continue // a teammate's piece
         const b = i * 6
         let t1 = (boxes[b] - pad - ox) * ix
         let t2 = (boxes[b + 3] + pad - ox) * ix
@@ -969,28 +965,6 @@ export function createHouse(root, fx) {
     // The open pieces of the current layer (indices launched..layer end).
     get layerOpenEnd() {
       return plan && launched < plan.pieces.length ? plan.layerEnd[launched] : launched
-    },
-    // Team ownership: { mine(id), tint(id) -> Color | null }, or null for a solo build. Repaints the
-    // hologram; call refreshTeam() when ownership changes (stage split, a teammate leaving).
-    setTeam(next) {
-      team = next
-      this.refreshTeam()
-    },
-    refreshTeam() {
-      if (!plan) return
-      for (let i = launched; i < plan.pieces.length; i++) ghost.setColorAt(i, ghostTint(plan.pieces[i].id))
-      ghost.instanceColor.needsUpdate = true
-      slotEnd = -1 // the slot may now be someone else's piece
-    },
-    // Is the piece at the front of the plan (the default slot) yours to lay?
-    slotIsMine() {
-      return !!plan && launched < plan.pieces.length && (!team || team.mine(plan.pieces[launched].id))
-    },
-        hasMine() {
-      if (!plan) return false
-      const end = this.layerOpenEnd
-      for (let i = launched; i < end; i++) if (!team || team.mine(plan.pieces[i].id)) return true
-      return false
     },
     // A teammate laid piece `id`: it flies in from `from` (their hands). False when it isn't an
     // open piece of the current layer (already laid, or this client is behind: catch up first).
@@ -1370,16 +1344,12 @@ export function createHouse(root, fx) {
     real.setColorAt(i, p.color)
     real.setStyle(i, p.style)
     real.setKind(i, 0)
-    ghost.setColorAt(i, ghostTint(p.id))
+    ghost.setColorAt(i, ghostColor)
     posOf[p.id] = i
     real.instanceMatrix.needsUpdate = true
     real.instanceColor.needsUpdate = true
     ghost.instanceMatrix.needsUpdate = true
     ghost.instanceColor.needsUpdate = true
-  }
-  // Hologram colour of a piece: yours yellow, a teammate's in their colour.
-  function ghostTint(id) {
-    return (team && !team.mine(id) && team.tint(id)) || ghostColor
   }
   // Swaps piece j into index a (both open, same layer): the pickSlot move.
   function swapPieces(a, j) {

@@ -267,12 +267,27 @@ export function createHud(game) {
       btn.parentElement.append(ad)
     }
     const done = () => {
+      if (!o.isConnected) return
       sfx.click()
       const r = btn.getBoundingClientRect()
       o.remove()
       after?.({ x: r.left + r.width / 2, y: r.top })
     }
     btn.addEventListener('click', done)
+    tapAnywhere(o, done)
+  }
+
+  // On the 'results' ad screen the platform draws banners over the game (the bottom one can
+  // cover a popup's button), so a tap anywhere on the overlay that is not another button also
+  // closes it. Short delay so the tap that opened it (or a mashed click) does not skip it.
+  function tapAnywhere(o, done, delay = 700) {
+    const opened = performance.now()
+    o.append(el('div', 'tap-hint outline', 'Tap anywhere to continue'))
+    o.addEventListener('pointerup', (e) => {
+      if (performance.now() - opened < delay) return
+      if (e.target instanceof Element && e.target.closest('button')) return
+      done()
+    })
   }
 
   // True only when the ad was watched and the server confirmed it (rewards.js).
@@ -890,10 +905,13 @@ export function createHud(game) {
       o.append(card)
       confetti(o, level >= 3 ? 90 : 50)
       game.celebrate(level >= 3)
-      card.querySelector('.btn').addEventListener('click', () => {
+      const done = () => {
+        if (!o.isConnected) return
         sfx.click()
         o.remove()
-      })
+      }
+      card.querySelector('.btn').addEventListener('click', done)
+      tapAnywhere(o, done)
     }, 2250)
   }
 
@@ -907,9 +925,10 @@ export function createHud(game) {
         if (e.code === 'Escape') e.target.blur()
         return
       }
-      if (e.code === 'Escape') {
+      if (e.code === 'Escape' || ((e.code === 'Enter' || e.code === 'Space') && !e.repeat && root.querySelector('.overlay .btn'))) {
         const ov = root.querySelector('.overlay .btn')
         if (ov) {
+          e.preventDefault()
           ov.click()
           e.stopPropagation()
           return

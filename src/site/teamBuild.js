@@ -5,12 +5,10 @@ import { SPECIALS } from './kit.js'
 import './team.css'
 
 // A team's shared build: the glue between the server's site (net.room.state.sites[teamId],
-// backend site.ts) and this client's house (site/house.js). The server owns who laid which piece
-// and who may lay which: each open layer is split into one run per member and the next layer
-// opens only once the whole team is done with this one. Here:
+// backend site.ts) and this client's house (site/house.js). The server owns who laid which piece:
+// anyone may lay any open piece of the layer (first come, first served), and the next layer opens
+// only once the whole layer is down. Here:
 //  - the plan's shape goes up once (`sitePlan`; its layer ends double as the gate steps),
-//  - the open layer's ownership drives the house (your pieces aimable and yellow, teammates' in
-//    their colour), and `waiting` says whose pieces hold the layer up,
 //  - your lays go up as you make them (`sent`, optimistic); everyone else's arrive in the
 //    `laid` list and fly in from where that teammate stands,
 //  - a refused lay (a race for the same piece) resyncs the house from the server's list; a lay the
@@ -20,12 +18,8 @@ import './team.css'
 //  - a strip at the top shows each member's colour, name and bricks laid.
 // Solo offline builds never create one of these.
 
-const SHARED = 255 // backend SITE_SHARED
-const NOBODY = 254 // backend SITE_NOBODY
 const IDENT = new Quaternion()
 const BRICK = new Vector3(0.5, 0.21, 0.27)
-const colors = LOBBY.teamColors.map((c) => new Color(c))
-const nobody = new Color('#8a93a8')
 const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
 // { house, ui, onSmash(), onRebuild() }: the site's local smash / fresh build, run when the server
@@ -34,7 +28,6 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
   let teamId = ''
   let planSent = false
   let seen = 0 // entries of site.laid already applied here
-  let ownersKey = ''
   let rebuilds = 0
   let phase = ''
   let busyAt = 0
@@ -53,26 +46,6 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
 
   const site = () => (teamId ? net.room?.state?.sites?.get(teamId) ?? null : null)
   const mySlot = (s) => (s ? s.crew.indexOf(net.sessionId) : -1)
-  const layerStart = (s) => (s.stage === 0 ? 0 : s.stageEnds[s.stage - 1])
-
-  // Who owns piece `id` (crew slot, SHARED, NOBODY), or -1 outside the open layer.
-  function ownerOf(s, id) {
-    if (!s || s.phase !== 'building' || s.stage >= s.stageEnds.length) return -1
-    const start = layerStart(s)
-    return id >= start && id < s.stageEnds[s.stage] ? s.owners[id - start] ?? -1 : -1
-  }
-  const team = {
-    // Outside the open layer nothing is gated here (the house only opens one layer anyway).
-    mine(id) {
-      const s = site()
-      const o = ownerOf(s, id)
-      return o === -1 || o === SHARED || o === mySlot(s)
-    },
-    tint(id) {
-      const o = ownerOf(site(), id)
-      return o === NOBODY ? nobody : o >= 0 && o < colors.length ? colors[o] : null
-    },
-  }
 
   // Rebuilds the house from the server's list (a refused lay, or catching up). Never from nothing:
   // without this player's site (a dropped connection) the house stays as it is.
@@ -82,8 +55,6 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
     house.reset()
     if (s && s.laid.length) house.fastForward([...s.laid])
     seen = s ? s.laid.length : 0
-    ownersKey = ''
-    house.refreshTeam()
   }
 
   // Where a teammate's brick flies in from: their hands (roster pose), else above the house.
@@ -140,7 +111,7 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
       resend.length = 0 // the server's list is the truth now
       sentKinds.clear()
       resync()
-      if (reason === 'owner' || reason === 'laid') ui.toast('A teammate took that spot!', 'bad')
+      if (reason === 'laid') ui.toast('A teammate took that spot!', 'bad')
     }),
     // Back on the server on a new session (the old one was lost): take the team slot back.
     onNet('connection', (on) => {
@@ -152,7 +123,6 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
       rejoinAt = 0
       resend.length = 0
       teamId = ''
-      house.setTeam(null)
       strip.classList.add('hidden')
       ui.toast('Your team build ended while you were away. Finish the house solo!', 'bad')
     }),
@@ -160,10 +130,10 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
       if (teamId) result = m ?? null
     }),
     onNet('afkWarn', (m) => {
-      if (teamId) ui.toast(`Still there? Grab or lay a brick in ${m?.seconds ?? 45}s or your bricks go to your team!`, 'bad')
+      if (teamId) ui.toast(`Still there? Grab or lay a brick in ${m?.seconds ?? 45}s or you'll show as AFK!`, 'bad')
     }),
     onNet('afkDropped', () => {
-      if (teamId) ui.toast('Your bricks went to your team. Keep building to join the next row!', 'bad')
+      if (teamId) ui.toast("You're AFK. Grab or lay a brick to get back to work!", 'bad')
     }),
   ]
   void offs
@@ -201,7 +171,6 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
       teamId = start?.teamId ?? ''
       planSent = false
       seen = 0
-      ownersKey = ''
       stripKey = ''
       rebuilds = 0
       phase = ''
@@ -209,16 +178,14 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
       resend.length = 0
       sentKinds.clear()
       rejoinAt = 0
-      house.setTeam(teamId ? team : null)
       strip.classList.toggle('hidden', !teamId)
     },
-    // Leaving the site (or the build ends): the server hands your open pieces to the others.
+    // Leaving the site (or the build ends).
     end() {
       if (!teamId) return
       send('siteLeave', {})
       teamId = ''
       resend.length = 0
-      house.setTeam(null)
       strip.classList.add('hidden')
     },
     // After the site's own fresh start (house.reset): back in step with the server's list.
@@ -246,18 +213,6 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
     },
     smash: () => send('smash', {}),
     rebuild: () => send('rebuild', {}),
-    // Names of the teammates whose open pieces hold the layer up ([] = none, or not a team).
-    waiting() {
-      const s = site()
-      if (!s || s.phase !== 'building') return []
-      const me = mySlot(s)
-      const slots = new Set()
-      for (let i = house.launched; i < house.layerOpenEnd; i++) {
-        const o = ownerOf(s, house.idAt(i))
-        if (o >= 0 && o !== me && o !== SHARED && o !== NOBODY) slots.add(o)
-      }
-      return [...slots].map((o) => s.names[o] || 'a teammate')
-    },
     update(dt) {
       const s = site()
       if (!teamId) return
@@ -298,12 +253,6 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
         }
       }
       if (s.phase === 'building' || s.phase === 'done') applyLaid(s)
-      // Ownership changed (a new layer, a teammate left or idled): repaint the hologram.
-      const key = `${s.stage}|${s.owners.join(',')}`
-      if (key !== ownersKey) {
-        ownersKey = key
-        house.refreshTeam()
-      }
       // The team's house came down / starts over.
       if (s.phase !== phase) {
         const was = phase

@@ -701,7 +701,6 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
   // Lay one brick: the top of your stack, or `thrown` (a tossed brick that
   // snapped into the slot: { pos, quat, scale, brick, mult, label }).
   function layOne(grade = 'ok', thrown = null) {
-    if (team.active && !house.slotIsMine()) return // a teammate's piece: never yours to lay
     const isBonus = slotIsBonus()
     let pos, quat, scale, brick
     if (thrown) ({ pos, quat, scale, brick } = thrown)
@@ -730,7 +729,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     const bonus = (grade === 'perfect' ? TIMING.perfectMult : 1) * (tier ? tier[1] : 1) * (isBonus ? SITE.bonusSlot.mult : 1) * (thrown?.mult ?? 1) * rebuildBonus
     const pieceId = house.idAt(house.launched)
     house.launch(n, pos, quat, scale, brick.kind, brick.color, tier ? tier[2] : 0) // lands looking like the brick you carried
-    team.sent(pieceId, brick.kind) // a team build: the server checks it's yours and tells the others
+    team.sent(pieceId, brick.kind) // a team build: the server takes it (first come) and tells the others
     if (!thrown) {
       sfx.toss()
       hands?.toss()
@@ -1155,9 +1154,8 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
 
       // The house: the next brick's slot glows; aim at it to place.
       const inZone = house.inZone(p.x, p.z) && p.y < 3 + house.scaffoldTop // up on the scaffolding counts too
-      // A team build: only while this layer still has a piece of yours (else you wait for the others).
-      const canPlace = !done && carry.count > 0 && house.remaining > 0 && house.hasMine()
-      const waitingFor = team.active && !done && house.remaining > 0 && !house.hasMine() ? team.waiting() : null
+      // Any open piece of the layer is yours to lay (in a team build too: first come, first served).
+      const canPlace = !done && carry.count > 0 && house.remaining > 0
       // The block under the crosshair (or mouse) becomes the slot; nothing aimed = no slot.
       aimedPiece = canPlace && !near ? aimPiece(ax, ay) : -1
       if (aimedPiece >= 0) house.pickSlot(aimedPiece)
@@ -1318,7 +1316,6 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       let tutTarget = null
       const tid = done ? null : tutStep()
       if (tid === 'grab' && have >= Math.min(TUTORIAL.grab, cap)) tutPass('grab')
-      else if (tid === 'lay' && waitingFor && have > 0) tutPass('lay') // nothing of yours to lay: on to the stack
       else if (tid === 'drop' && stackCount() >= STACK.capacity) tutPass('drop') // full: nothing to drop on
       else if (tid === 'take' && stackCount() <= 0) tutPass('take') // emptied by teammates
       const tNow = done ? null : tutStep()
@@ -1338,12 +1335,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
         hud.setObjective(...tutObj)
         target = tutTarget
       } else if (done) hud.setObjective(...(!smashed ? ['HOUSE COMPLETE!', 'done'] : house.debrisGone ? ['SMASH!', 'full'] : ['SMASHED! KICK THE BRICKS AROUND', 'done']))
-      else if (waitingFor && have > 0) {
-        // Nothing of yours to lay right now: help by stocking the Team Stack.
-        const who = waitingFor.length ? `WAITING FOR ${waitingFor.join(', ').toUpperCase()}` : 'WAITING FOR THE TEAM'
-        hud.setObjective(carry.plain > 0 && stackCount() < STACK.capacity ? `${who}: DROP BRICKS ON THE TEAM STACK` : who, 'wait')
-        target = carry.plain > 0 && !nearStack ? stackTarget : houseTarget
-      } else if (have === 0 && stackCount() > 0 && !near) {
+      else if (have === 0 && stackCount() > 0 && !near) {
         hud.setObjective(nearStack ? (touchUi ? 'TAP GRAB FOR TEAM STACK BRICKS' : 'HOLD E OR CLICK: GRAB FROM THE TEAM STACK') : 'GRAB BRICKS FROM THE TEAM STACK', 'go')
         target = nearStack ? null : stackTarget
       } else if (have === 0 && pile.stock === 0) {

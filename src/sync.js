@@ -91,7 +91,9 @@ onNet('connection', (on) => {
   if (on) return
   ready = false
   for (const q of Object.values(waiting)) q(null)
-  if (uid) toast('Lost the server. Progress saves again once reconnected.', 'bad')
+  if (!uid) return
+  if (net.replaced) toast('You are playing in another tab or device. Click or tap here to play here.', 'bad')
+  else toast('Lost the server. Progress saves again once reconnected.', 'bad')
 })
 
 // --- Server-clock claims -------------------------------------------------------
