@@ -23,7 +23,7 @@ import { setNeonBloom } from './propkit.js'
 import { buildDefaultCharacter, loadBaseCharacter } from './avatar/character.js'
 import { applyProportions, attachEquippedAccessories } from './avatar/loader.js'
 import { disposeAnimator, makeAnimator } from './avatar/animator.js'
-import { initNet, net, send, sendPose, setWorld } from './net.js'
+import { initNet, net, send, sendPose, setGear, setWorld } from './net.js'
 import { createLobbyPanel } from './hud/lobby.js'
 import { createRemotePlayers } from './remotePlayers.js'
 import { createIntegrations } from './integrations.js'
@@ -371,7 +371,8 @@ renderer.setAnimationLoop(() => {
     turn: 0,
   })
   sendPose(p.x, p.y, p.z, player.facing, Math.hypot(player.velocity.x, player.velocity.z))
-  remotes.update(dt, p)
+  setGear(profile.pets.find((e) => e.uid === profile.equippedPet)?.id ?? '', site.carryCode)
+  remotes.update(dt, p, elapsed)
 
   updateCamera(camera, dt)
   hands.update(dt, player, getYaw(), site.carrying, isFirstPerson() && !cine)

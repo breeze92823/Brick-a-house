@@ -1,5 +1,6 @@
 import { Color, DynamicDrawUsage, Group, Object3D, Quaternion, Vector3 } from 'three'
-import { shinyBrickMesh } from './kit.js'
+import { SITE } from '../config.js'
+import { shinyBrickMesh, SPECIALS } from './kit.js'
 
 // The bricks you are carrying: a hod stack on your back (third person, so the
 // chase camera sees it grow) or held low in view (first person). One instanced mesh; up to 8 per column,
@@ -11,6 +12,22 @@ const PER_COL = 8
 const FP_SHOWN = 24 // first person: at most 4 layers of 6 in your hands, so the view stays clear
 const SIZE = new Vector3(0.5, 0.21, 0.27)
 const o = new Object3D()
+// A stack as a short string for the roster (net.setGear): a letter = plain brick in that clay shade,
+// 1..3 = shiny kind.
+const CLAY = SITE.colors.pile.map((c) => new Color(c))
+const SHADE_0 = 97 // 'a'
+function shade(color) {
+  let best = 0
+  let dist = Infinity
+  CLAY.forEach((c, i) => {
+    const d = (c.r - color.r) ** 2 + (c.g - color.g) ** 2 + (c.b - color.b) ** 2
+    if (d < dist) {
+      dist = d
+      best = i
+    }
+  })
+  return String.fromCharCode(SHADE_0 + best)
+}
 // Spring sway: the stack's top lags your acceleration and turns, then springs
 // back with a damped wobble; higher layers move more, a taller stack more still.
 const SPRING_K = 70 // stiffness (1/s^2)
@@ -30,6 +47,7 @@ export function createCarry(scene, camera) {
 
   const slots = Array.from({ length: MAX }, () => ({ color: new Color(), kind: 0, pop: 1, yaw: (Math.random() - 0.5) * 0.18 }))
   let n = 0
+  let code = '' // encode of slots 0..n-1
   let firstPerson = null
   let swayX = 0
   let swayZ = 0
@@ -85,6 +103,7 @@ export function createCarry(scene, camera) {
       mesh.instanceColor.needsUpdate = true
       n++
       mesh.count = n
+      code += kind ? String(kind) : shade(color)
       return true
     },
     // World transform of the top brick (where a laid brick leaves from).
@@ -112,11 +131,57 @@ export function createCarry(scene, camera) {
       if (n <= 0) return null
       n--
       mesh.count = n
+      code = code.slice(0, n)
       return slots[n]
     },
     clear() {
       n = 0
+      code = ''
       mesh.count = 0
+    },
+    // Plain (not shiny) bricks carried: the ones a DROP onto the Team Stack takes.
+    get plain() {
+      let c = 0
+      for (let i = 0; i < n; i++) if (!slots[i].kind) c++
+      return c
+    },
+    // Takes up to k plain bricks off the stack, from the top down; shiny ones stay put (no pop-in
+    // for the bricks that stay). Returns how many were taken.
+    removePlain(k) {
+      const keep = []
+      let removed = 0
+      for (let i = n - 1; i >= 0; i--) {
+        const s = slots[i]
+        if (!s.kind && removed < k) removed++
+        else keep.push([s.color.clone(), s.kind])
+      }
+      if (!removed) return 0
+      this.clear()
+      for (let i = keep.length - 1; i >= 0; i--) {
+        this.push(keep[i][0], keep[i][1])
+        slots[n - 1].pop = 1
+      }
+      return removed
+    },
+    get code() {
+      return code
+    },
+    // Makes this stack match another player's `code`; only the bricks that differ are replaced.
+    show(next) {
+      if (next === code) return
+      let same = 0
+      while (same < n && same < next.length && code[same] === next[same]) same++
+      while (n > same) this.pop()
+      for (const ch of next.slice(same)) {
+        const kind = SPECIALS[ch] ? Number(ch) : 0
+        this.push(kind ? new Color(SPECIALS[kind].color) : CLAY[ch.charCodeAt(0) - SHADE_0] ?? CLAY[0], kind)
+      }
+      code = next
+    },
+    dispose() {
+      root.removeFromParent()
+      mesh.geometry.dispose() // its own copy; the material is shared
+      mesh.dispose()
     },
     update(dt, player, fp) {
       attach(fp)

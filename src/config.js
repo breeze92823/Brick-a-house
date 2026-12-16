@@ -21,6 +21,7 @@ export const NET = {
   snap: 25, // m: a jump further than this (respawn, teleport, world switch) is not eased
   airborneVy: 1.6, // m/s of eased vertical speed above which a remote plays the airborne pose
   maxDrawn: coarseEarly() ? 10 : 24, // nearest remotes drawn; the rest stay hidden
+  maxPets: coarseEarly() ? 6 : 12, // of those, the nearest whose pet is drawn too (a pet is ~15 meshes)
   labelY: 2.45, // m over the feet
   labelH: 0.5, // m tall name tag
   labelColor: '#ffffff',
@@ -372,8 +373,12 @@ export const BUILD_PADS = {
   list: [
     { id: 'cottage', name: 'THE COTTAGE', x: -19.5, max: 4, needWins: 0, roof: '#e2513b', wall: '#f4e3c3', sky: '#7fd0ff' },
     { id: 'bungalow', name: 'THE BUNGALOW', x: -6.5, max: 4, needWins: 0, roof: '#3b7de2', wall: '#ffffff', sky: '#9fe2ff' },
-    { id: 'villa', name: 'THE VILLA', x: 6.5, max: 4, needWins: 5, roof: '#7a3be2', wall: '#ffe9c9', sky: '#ffcf8f' },
-    { id: 'penthouse', name: 'THE PENTHOUSE', x: 19.5, max: 4, needWins: 15, roof: '#232a3d', wall: '#bfe6ff', sky: '#c18fff' },
+    { id: 'villa', name: 'THE VILLA', x: 6.5, max: 4, needWins: 0, roof: '#7a3be2', wall: '#ffe9c9', sky: '#ffcf8f' },
+    { id: 'penthouse', name: 'THE PENTHOUSE', x: 19.5, max: 4, needWins: 0, roof: '#232a3d', wall: '#bfe6ff', sky: '#c18fff' },
+    // Bigger, more complex houses: a two-floor mansion and a castle with a flat roof and
+    // battlements. Every pad is open to everyone (needWins 0); a value above 0 would lock it (red).
+    { id: 'mansion', name: 'THE MANSION', x: 32.5, max: 4, needWins: 0, roof: '#1f6b4a', wall: '#fff3dc', sky: '#9fffd0' },
+    { id: 'castle', name: 'THE CASTLE', x: -32.5, max: 4, needWins: 0, roof: '#5a5f73', wall: '#d8d2c4', sky: '#ffb18f' },
   ],
 }
 
@@ -415,7 +420,7 @@ export const STALLS = [
 export const LANDMARKS = {
   wheel: { x: 34, z: 10 },
   garage: { x: 29, z: 27 },
-  leaderboards: { x: 31, z: -26 },
+  leaderboards: { x: 44, z: -8 }, // moved east to make room for the Mansion pad
   titleSign: { x: 10, z: 39 },
   crane: { x: -2, z: 49, height: 30, jib: 24 },
   news: { x: -6, z: 37 },
@@ -496,7 +501,36 @@ export const UPGRADES = [
   { id: 'jump', name: 'Jump Power', icon: 'spring', max: 5, base: 500, growth: 1.9, step: 0.6, desc: '+0.6 m/s jump' },
   { id: 'luck', name: 'Coin Bonus', icon: 'coin', max: 5, base: 900, growth: 2.0, step: 0.1, desc: '+10% coins from everything' },
   { id: 'bricks', name: 'Brick Carry', icon: 'brick', max: 5, base: 800, growth: 2.0, step: 2, desc: '+2 bricks carried per trip' },
+  { id: 'workers', name: 'Hire Builders', icon: 'hat', max: 8, base: 1500, growth: 1.8, step: 60, desc: '+60 coins an hour while you are away', unlock: 1 },
+  { id: 'vault', name: 'Offline Vault', icon: 'clock', max: 4, base: 2500, growth: 2.2, step: 4, desc: '+4 hours of away earnings (up to 24 h)', unlock: 2 },
 ]
+// Welcome back (sync.js / hud.js): coins for the time away, from rent on every house you have
+// built plus hired builders (UPGRADES workers), capped at baseHours + the Offline Vault. Coming
+// back after comebackDays or more also gives a Golden Egg and a x2 Cash boost. Coins only.
+export const OFFLINE = { minMinutes: 10, baseHours: 8, perHour: 40, rentPerHouse: 12, rentCap: 600, comebackDays: 3, comebackBoost: 30 }
+
+// Quests board (hud QUESTS window): three at a time from the pool, each paying Coins; a claimed
+// quest is replaced by the next one of the same slot, scaled up by `grow` each round.
+// stat = the profile counter that moves it (questStats in save.js).
+export const QUESTS = {
+  grow: 1.6,
+  pool: [
+    { id: 'lay', text: 'Lay {n} bricks', stat: 'bricksLaid', n: 60, coins: 400 },
+    { id: 'build', text: 'Finish {n} houses', one: 'Finish a house', stat: 'housesBuilt', n: 1, coins: 600 },
+    { id: 'perfect', text: 'Hit {n} PERFECT lays', stat: 'perfects', n: 15, coins: 500 },
+    { id: 'shiny', text: 'Lay {n} shiny bricks', stat: 'shinies', n: 3, coins: 700 },
+    { id: 'drop', text: 'Drop {n} bricks on the Team Stack', stat: 'dropped', n: 20, coins: 450 },
+    { id: 'stars', text: 'Earn {n} house stars', stat: 'stars', n: 3, coins: 800 },
+  ],
+}
+
+// Rebirth (QUESTS window): once you have `needWins` Wins (rising by `perRebirth` each time) you
+// may reset Coins, tools, upgrades and machines for a permanent +`bonus` coin multiplier each
+// time, plus a starter purse. Wins, pets, classes and houses built are kept.
+export const REBIRTH = { needWins: 40, perRebirth: 40, bonus: 0.25, startCoins: 2000 }
+
+// Easy at first: hub buttons and offers appear as you build (houses built).
+export const UNLOCKS = { pets: 1, crate: 2, rebirthHint: 10 } // houses built before PETS / the crate show, and before the Rebirth panel is shown early
 
 // Machines (garage): build faster once build mode lands. Coins only.
 export const MACHINES = [
@@ -643,6 +677,19 @@ export const SITE = {
     diamond: { name: 'DIAMOND', chance: 0.02, mult: 15, color: '#1ec8f0', text: '#7ff6ff', glint: '#b8fbff' },
     rainbow: { name: 'RAINBOW', chance: 0.005, mult: 40, color: '#c04dff', text: '#ff8cff', glint: '#ffd6ff' }, // colour = its sparkles; the brick itself cycles the hues
   },
+  // The house door: wide enough for the player (capsule 1.5 m) and it swings open on its own
+  // when you come near (`open` m from the doorway), shut when you walk off.
+  door: { width: 2.1, open: 3.4, angle: 1.85, speed: 5 },
+  // Scaffolding goes up by itself as the walls rise: a level (walkable deck with a rail and a
+  // ramp up to it) every `every` courses, once the walls are `from` courses high, always one
+  // level under the course being laid. It comes down in the finale.
+  scaffold: { from: 4, every: 4, gap: 0.2, deck: 1.5, rail: 1.05, ramp: 1.6, pipe: '#c9ced8', plank: '#c98a4a', toe: '#ffd21f' },
+  // Team Stack: a pallet by the house. DROP (Q / the touch DROP button) unloads your plain bricks
+  // onto it; anyone can grab from it (much closer to the wall than the pile). In a team the count
+  // is the server's, and a teammate who uses your bricks pays you `helperShare` of their Coins.
+  stack: { side: -1, out: 3.2, capacity: 80, shown: 48, reach: 3, helperShare: 0.3, color: '#ffd21f' },
+  // House rating after a build (1-3 stars): par seconds per brick needed, and the PERFECT share.
+  stars: { parPerBrick: 1.6, perfectShare: 0.35, coins: [0, 0.15, 0.35] }, // coins = bonus share of the house reward
   colors: {
     pile: ['#c9553b', '#b84a33', '#d8664a', '#a94430', '#c05a3c'],
     stone: ['#6f7f9e', '#64738f', '#7a89a6', '#5d6a85', '#8594ad'],
@@ -684,15 +731,38 @@ export const SITE_HOUSES = {
     w: 14, d: 11.5, rows: 10, needed: 160, seed: 53,
     blocks: [['#3a4256', 3, 'brick'], ['#2fd6c6', 2], ['#5ff0ff', 1], ['#c41fd3', 2], ['#f7c51e', 1], ['#e8432e', 1]],
     roof: '#232a3d', trim: '#5ff0ff', door: '#ffd23a', coinsPerBrick: 17, milestoneCoins: 700, coins: 2800, wins: 5,
+    floors: [5], // a second storey: a floor of tiles laid after wall course 5
+  },
+  // Two storeys, wide, a big gable roof.
+  mansion: {
+    w: 18, d: 13, rows: 12, needed: 260, seed: 71, floors: [6],
+    blocks: [['#fff3dc', 4], ['#f1d9b5', 3], ['#2fd6b8', 1], ['#b9432e', 2, 'brick'], ['#ffd23a', 1], ['#7fd0ff', 1]],
+    roof: '#1f6b4a', trim: '#ffffff', door: '#1f6b4a', coinsPerBrick: 22, milestoneCoins: 1100, coins: 4500, wins: 8,
+  },
+  // A stone keep: three storeys, a flat roof ringed with battlements instead of gables.
+  castle: {
+    w: 16, d: 16, rows: 14, needed: 380, seed: 89, floors: [5, 10], roofStyle: 'flat',
+    blocks: [['#a9a396', 4], ['#8f8a80', 3], ['#c2bcae', 2], ['#6f6a62', 1, 'brick'], ['#d8d2c4', 2]],
+    roof: '#5a5f73', trim: '#3a2f25', door: '#7a4a26', coinsPerBrick: 28, milestoneCoins: 1600, coins: 7000, wins: 12,
   },
 }
 
 // Tools (Tool Shop at the site, Coins only). carry = extra bricks per trip,
-// grab = bricks per grab, lay = laying speed multiplier.
+// grab = bricks per grab, lay = laying speed multiplier. Extras: reach = m added to how far you
+// can grab from the pile, magnet = Toss Mode snap radius multiplier, twin = chance a placement
+// lays a second block of the same course for free. Listed in price order: the shop shows only
+// what you own plus the next TOOL_SHOP.ahead (the rest are "???" padlocks), so a new player
+// sees one or two choices, not ten.
 export const TOOLS = [
   { id: 'hand', name: 'Hand', price: 0, carry: 0, grab: 1, lay: 1, color: '#ffd23a', desc: 'Your trusty hands.' },
   { id: 'bucket', name: 'Mason Bucket', price: 1200, carry: 10, grab: 1, lay: 1.2, color: '#2f9bff', desc: '+10 carry, a bit faster laying' },
+  { id: 'tongs', name: 'Brick Tongs', price: 2200, carry: 6, grab: 2, lay: 1.3, reach: 3, color: '#ff8a1f', desc: 'Grab 2 at once from 3 m further away' },
   { id: 'trowel', name: 'Steel Trowel', price: 3500, carry: 6, grab: 2, lay: 2, color: '#c9d3e0', desc: 'Grab 2 at once, x2 laying' },
+  { id: 'backpack', name: 'Brick Backpack', price: 6000, carry: 25, grab: 2, lay: 2.2, color: '#e2513b', desc: '+25 carry: fewer trips to the pile' },
   { id: 'drill', name: 'Power Drill', price: 9000, carry: 15, grab: 3, lay: 2.6, color: '#38e06a', desc: '+15 carry, grab 3, x2.6 laying' },
-  { id: 'golden', name: 'Golden Multi-Tool', price: 32000, carry: 30, grab: 5, lay: 4, color: '#ffc21f', desc: '+30 carry, grab 5, x4 laying' },
+  { id: 'mortargun', name: 'Mortar Gun', price: 15000, carry: 18, grab: 3, lay: 3, magnet: 2, color: '#b45cff', desc: 'x3 laying, tossed bricks snap in from 2x as far' },
+  { id: 'laser', name: 'Laser Level', price: 22000, carry: 22, grab: 4, lay: 3.4, twin: 0.35, color: '#ff3b6b', desc: 'Grab 4, x3.4 laying, 35% chance to lay 2 blocks' },
+  { id: 'golden', name: 'Golden Multi-Tool', price: 32000, carry: 30, grab: 5, lay: 4, twin: 0.2, color: '#ffc21f', desc: '+30 carry, grab 5, x4 laying' },
+  { id: 'robot', name: 'Robo Arms', price: 75000, carry: 45, grab: 6, lay: 5, twin: 0.5, reach: 2, magnet: 1.5, color: '#4fd8ff', desc: 'Grab 6, x5 laying, lays 2 blocks half the time' },
 ]
+export const TOOL_SHOP = { ahead: 2, pedestals: 4 } // unowned tools you can see / buy; pedestals at the stall

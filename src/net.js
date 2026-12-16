@@ -97,6 +97,17 @@ export function setWorld(next) {
 }
 export const currentWorld = () => world
 
+// What the others draw with this player: the equipped pet id and the carried bricks (site/carry.js
+// `code`), '' = none. Changes go out at most every NET.poseEvery s (with sendPose).
+let gear = { pet: '', carry: '' }
+let gearDirty = false
+let gearAt = 0
+export function setGear(pet, carry) {
+  if (pet === gear.pet && carry === gear.carry) return
+  gear = { pet, carry }
+  gearDirty = true
+}
+
 // Where this player is, at most every NET.poseEvery s and nothing while standing still.
 // { x, y, z } = feet, yaw = facing (rad), speed = horizontal m/s.
 let poseAt = 0
@@ -108,6 +119,11 @@ export function sendPose(x, y, z, yaw, speed) {
   pose = { x: cm(x), y: cm(y), z: cm(z), yaw: cm(yaw), speed: cm(speed) }
   if (!net.connected) return
   const now = performance.now()
+  if (gearDirty && now - gearAt >= NET.poseEvery * 1000) {
+    gearDirty = false
+    gearAt = now
+    send('loadout', gear)
+  }
   if (now - poseAt < NET.poseEvery * 1000) return
   const key = `${pose.x},${pose.y},${pose.z},${pose.yaw},${pose.speed}`
   if (key === lastPose) return
@@ -141,14 +157,13 @@ function attach(room, relayRoomId) {
   net.room = room
   net.connected = true
   lastPose = ''
+  send('loadout', { world, ...gear }) // anything that changed while joining
   room.onMessage('clock', (m) => {
     if (Number.isFinite(m?.serverTime)) clockOffset = m.serverTime - Date.now()
   })
-  // Handed to whoever listens (onNet): sync.js, hub/pads.js, site/team.js, rewards.js.
+  // Handed to whoever listens (onNet): sync.js, hub/pads.js, site/teamBuild.js, rewards.js.
   const types = ['progress', 'noProgress', 'saved', 'serverError', 'dailyResult', 'spinResult', 'padDenied', 'lobbyEnded', 'startGame', 'events', 'adResult', 'videoState', 'layDenied', 'siteDenied', 'siteComplete', 'afkWarn', 'afkDropped']
   for (const type of types) room.onMessage(type, (m) => emit(type, m))
-  // The shared build site (site/teamBuild.js).
-  for (const type of ['layDenied', 'siteDenied', 'siteComplete', 'afkWarn', 'afkDropped']) room.onMessage(type, (m) => emit(type, m))
   room.onLeave(() => {
     if (net.room !== room) return
     net.room = null
@@ -173,7 +188,7 @@ async function connect() {
     const id = identity()
     net.userId = sentId = id.userId
     sentAvatar = avatarJson()
-    const options = { ...id, pfp: bloxity.getPfp(), pose, loadout: { world }, avatar: sentAvatar }
+    const options = { ...id, pfp: bloxity.getPfp(), pose, loadout: { world, ...gear }, avatar: sentAvatar }
     // A ?roomId= launch (Open Rooms Join, friend invite) joins that room when it still has space.
     const launch = !SERVER_URL && bloxity.launchRoomId()
     const target = launch ? await bloxity.locateRoom(launch).catch(() => null) : null

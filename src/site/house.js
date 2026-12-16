@@ -25,6 +25,7 @@ import { canvasSprite } from '../hub/kit.js'
 import { sfx } from '../audio.js'
 import { kick } from '../camera.js'
 import { SPECIALS, UNIT_BOX, easeOutBack, shinyBrickMesh } from './kit.js'
+import { createScaffold } from './scaffold.js'
 
 // The house you build. A plan is generated brick by brick from the house spec
 // (running-bond walls with a door and window openings, gable ends, a tiled
@@ -114,10 +115,10 @@ function makePlan(spec) {
   // Openings: a door in the front, window bands every 4 courses.
   const openings = []
   const doorTop = Math.min(4, rows - 2)
-  openings.push({ wall: 'front', u: 0, width: 1.4, r0: 0, r1: doorTop, kind: 'door' })
+  openings.push({ wall: 'front', u: 0, width: SITE.door.width, r0: 0, r1: doorTop, kind: 'door' })
   for (let b = 2; b + 1 <= rows - 2; b += 4) {
     const win = (wall, u) => openings.push({ wall, u, width: 1.5, r0: b, r1: b + 1, kind: 'window' })
-    const fx = Math.max(2.4, w * 0.3)
+    const fx = Math.max(2.6, w * 0.3)
     win('front', -fx)
     win('front', fx)
     if (b > doorTop) win('front', 0)
@@ -171,6 +172,8 @@ function makePlan(spec) {
   }
 
   const rowEnd = []
+  const floors = [] // { row, start, end, y }: upper floors laid as tiles after their wall course
+  const marks = [] // [end, label]: the build stages in laying order
   for (let r = 0; r < rows; r++) {
     const y = FOUND + r * BH + BH / 2
     const xFull = r % 2 === 0
@@ -181,14 +184,36 @@ function makePlan(spec) {
     }
     rowEnd.push(pieces.length)
     endLayer()
+    marks.push([pieces.length, `WALL ROW ${r + 1}/${rows}`])
+    // An upper floor: tiles inside the walls, 1 cm clear of their inner faces.
+    if (spec.floors?.includes(r + 1) && r + 1 < rows) {
+      const start = pieces.length
+      const iw = w - T * 2 - 0.02
+      const idp = d - T * 2 - 0.02
+      const nx = Math.max(2, Math.round(iw / 2.2))
+      const nz = Math.max(2, Math.round(idp / 2.2))
+      const fy = FOUND + (r + 1) * BH + 0.07
+      const floorColor = new Color(spec.floor ?? '#c9a77c')
+      for (let a2 = 0; a2 < nz; a2++) {
+        for (let b2 = 0; b2 < nx; b2++) {
+          const tx = -iw / 2 + (iw / nx) * (b2 + 0.5)
+          const tz = -idp / 2 + (idp / nz) * (a2 + 0.5)
+          pieces.push({ x: tx, y: fy, z: tz, sx: iw / nx - GAP, sy: 0.14, sz: idp / nz - GAP, rz: 0, color: floorColor.clone().offsetHSL(0, 0, (rand() - 0.5) * 0.06 + ((a2 + b2) % 2) * 0.03), style: 1 })
+        }
+      }
+      floors.push({ row: r, start, end: pieces.length, y: fy, w: iw, d: idp })
+      endLayer()
+      marks.push([pieces.length, `FLOOR ${floors.length + 1} DONE!`])
+    }
   }
   const wallsEnd = pieces.length
+  const flat = spec.roofStyle === 'flat'
 
   // Gable ends (front and back), stepping in under the roof line.
   const wallTop = FOUND + rows * BH
   const half = w / 2
-  const rise = half * 0.62
-  const gRows = Math.floor(rise / BH)
+  const rise = flat ? 1.25 : half * 0.62
+  const gRows = flat ? 0 : Math.floor(rise / BH)
   for (let j = 0; j < gRows; j++) {
     const hw = half * (1 - ((j + 1) * BH) / rise) + 0.1
     if (hw < 0.4) break
@@ -199,8 +224,40 @@ function makePlan(spec) {
   }
   const gableEnd = pieces.length
 
-  // Roof: tile rows from the eaves up (both sides make one layer); then the ridge.
   const roofBase = new Color(spec.roof)
+  if (flat) {
+    // Flat roof: big tiles over the whole top (1 cm above the walls), then battlements round the edge.
+    const nx = Math.max(2, Math.round(w / 2.4))
+    const nz = Math.max(2, Math.round(d / 2.4))
+    for (let a2 = 0; a2 < nz; a2++) {
+      for (let b2 = 0; b2 < nx; b2++) {
+        pieces.push({ x: -w / 2 + (w / nx) * (b2 + 0.5), y: wallTop + 0.08, z: -d / 2 + (d / nz) * (a2 + 0.5), sx: w / nx - GAP, sy: 0.14, sz: d / nz - GAP, rz: 0, color: roofBase.clone().offsetHSL(0, 0, (rand() - 0.5) * 0.08), style: 1 })
+      }
+      if (a2 === Math.floor(nz / 2) - 1) endLayer()
+    }
+    endLayer()
+    const roofEnd = pieces.length
+    const my = wallTop + 0.16 + 0.31
+    const merlon = (x, z, sx, sz) => {
+      const b = block()
+      pieces.push({ x, y: my, z, sx, sy: 0.6, sz, rz: 0, color: b.color, style: b.style })
+    }
+    const step = 1.6
+    for (const sg of [1, -1]) {
+      const n = Math.floor((w - 0.8) / step)
+      for (let i = 0; i <= n; i++) merlon(-w / 2 + 0.4 + (i * (w - 0.8)) / n, sg * (d / 2 - T / 2), 0.8, T - GAP)
+    }
+    endLayer()
+    for (const sg of [1, -1]) {
+      const n = Math.floor((d - 0.8 - T * 2) / step)
+      for (let i = 0; i <= n; i++) merlon(sg * (w / 2 - T / 2), -d / 2 + T + 0.4 + (i * (d - 0.8 - T * 2)) / Math.max(1, n), T - GAP, 0.8)
+    }
+    endLayer()
+    pieces.forEach((p, i) => (p.id = i))
+    return finishPlan({ pieces, layers, openings, walls, rowEnd, wallsEnd, gableEnd: wallsEnd, wallTop, rise, rows, floors, flat, marks: [...marks, [roofEnd, 'ROOF DONE!']] })
+  }
+
+  // Roof: tile rows from the eaves up (both sides make one layer); then the ridge.
   const ov = 0.5
   const alpha = Math.atan(rise / half)
   const ca = Math.cos(alpha)
@@ -259,7 +316,16 @@ function makePlan(spec) {
   // Stable ids: a piece keeps its plan index as `id` even after pickSlot swaps it (team builds
   // and the server name pieces by it).
   pieces.forEach((p, i) => (p.id = i))
+  marks.push([gableEnd, 'GABLES DONE'])
+  for (let k = 1; k <= 3; k++) marks.push([roofRowEnd[Math.max(0, Math.ceil((nr * k) / 3) - 1)] ?? gableEnd, `ROOF ${k}/3`])
+  return finishPlan({ pieces, layers, openings, walls, rowEnd, wallsEnd, gableEnd, wallTop, rise, rows, floors, flat, marks })
+}
 
+// Layer ends per piece and the build stages, each celebrated when its last piece lands: every
+// wall course, each upper floor, the gables, then the roof (the ridge + chimney, or a castle's
+// battlements, finish the house in the finale).
+function finishPlan(plan) {
+  const { pieces, layers, marks } = plan
   // Per piece: the end of its layer (the hologram shows up to there).
   const layerEnd = new Int32Array(pieces.length)
   let a = 0
@@ -272,15 +338,12 @@ function makePlan(spec) {
   // the gables, then the roof in thirds (the ridge + chimney finish the house).
   const stages = []
   let from = 0
-  const stage = (end, label) => {
+  for (const [end, label] of marks) {
     if (end > from) stages.push({ start: from, end, label })
     from = Math.max(from, end)
   }
-  rowEnd.forEach((e, r) => stage(e, `WALL ROW ${r + 1}/${rows}`))
-  stage(gableEnd, 'GABLES DONE')
-  for (let k = 1; k <= 3; k++) stage(roofRowEnd[Math.max(0, Math.ceil((nr * k) / 3) - 1)] ?? gableEnd, `ROOF ${k}/3`)
-
-  return { pieces, openings, walls, rowEnd, wallsEnd, gableEnd, wallTop, rise, rows, layerEnd, layers, stages }
+  delete plan.marks
+  return { ...plan, layerEnd, stages }
 }
 
 // Frame parts for one opening, in its own space: [du, dv, dn, su, sv, sn, kind]
@@ -411,6 +474,13 @@ export function createHouse(root, fx) {
   let openings = [] // { op, parts, shown, t, start, count, glassStart, glassCount, center: Vector3, normal }
   let colliders = []
   let fixedColliders = []
+  let floorColliders = []
+  let floorsBuilt = 0
+  // The front door swings open on its own when you come near (SITE.door): a spring on its angle.
+  let doorAngle = 0
+  let doorVel = 0
+  let doorOpen = false
+  const scaffold = createScaffold(group, fx, hx, hz)
   // Per piece landing animation: time since start (< 0 = waiting) and ripple
   // amplitude (0 = the landing squash). `anim` lists the animating pieces.
   let animT = null
@@ -460,11 +530,37 @@ export function createHouse(root, fx) {
     add(T / 2, d / 2, -(w / 2 - T / 2), 0)
   }
 
+  // Upper floors become walkable once their last tile is down.
+  function syncFloors() {
+    const n = plan && !debris ? plan.floors.filter((f) => f.end <= landed).length : 0
+    if (n === floorsBuilt) return
+    floorsBuilt = n
+    for (const c of floorColliders) removeCollider(c)
+    floorColliders = []
+    for (let i = 0; i < n; i++) {
+      const f = plan.floors[i]
+      floorColliders.push(addFixed(RAPIER.ColliderDesc.cuboid(f.w / 2, 0.07, f.d / 2), { x: hx, y: f.y, z: hz }))
+    }
+  }
+
   function placeOpening(e, k) {
     // k = pop scale 0..1+ (overshoots)
     const s = Math.max(0.0001, k)
     for (let j = 0; j < e.parts.length; j++) {
-      const [du, dv, dn, su, sv, sn, kind] = e.parts[j]
+      const [du0, dv, dn0, su, sv, sn, kind] = e.parts[j]
+      let du = du0
+      let dn = dn0
+      let ry = 0
+      // The door leaf + knob swing inward about the hinge on the left jamb.
+      if (e.op.kind === 'door' && (kind === 2 || kind === 3) && doorAngle > 0.001) {
+        const ru = du0 - e.hingeU
+        const rn = dn0 - e.hingeN
+        const c = Math.cos(doorAngle)
+        const sa = Math.sin(doorAngle)
+        du = e.hingeU + ru * c + rn * sa
+        dn = e.hingeN - ru * sa + rn * c
+        ry = doorAngle
+      }
       const along = e.op.wall === 'front' || e.op.wall === 'back'
       const nx = e.normal[0]
       const nz = e.normal[2]
@@ -472,7 +568,7 @@ export function createHouse(root, fx) {
       const z = e.center.z + (along ? 0 : du) * s + nz * dn * s
       const y = e.center.y + dv * s
       o.position.set(x, y, z)
-      o.rotation.set(0, 0, 0)
+      o.rotation.set(0, ry, 0)
       o.scale.set((along ? su : sn) * s, sv * s, (along ? sn : su) * s)
       o.updateMatrix()
       if (kind === 1) glass.setMatrixAt(e.glassIndex, o.matrix)
@@ -597,7 +693,7 @@ export function createHouse(root, fx) {
         const wall = plan.walls.find((wl) => wl.id === def.op.wall)
         const y = FOUND + def.op.r0 * BH + def.H / 2
         const center = wall.axis === 'x' ? new Vector3(def.op.u, y, wall.at) : new Vector3(wall.at, y, def.op.u)
-        const e = { op: def.op, parts: def.parts, center, normal: wall.normal, shown: false, t: 0, frameIndex: fi, frameOrder: [], glassIndex: gi, threshold: plan.rowEnd[Math.min(def.op.r1, plan.rows - 1)] }
+        const e = { op: def.op, parts: def.parts, center, normal: wall.normal, shown: false, t: 0, frameIndex: fi, frameOrder: [], glassIndex: gi, threshold: plan.rowEnd[Math.min(def.op.r1, plan.rows - 1)], hingeU: -def.W / 2 + 0.12, hingeN: 0.04 }
         let local = 0
         for (const part of def.parts) {
           if (part[6] === 1) {
@@ -727,12 +823,21 @@ export function createHouse(root, fx) {
         placeOpening(e, 0)
       }
       setWallColliders(0)
+      floorsBuilt = -1
+      syncFloors()
+      doorAngle = doorVel = 0
+      doorOpen = false
+      scaffold.setup(spec, FOUND, BH, plan.rows)
       paintLabel(0)
     },
 
     clear() {
       clearDebris()
       setWallColliders(0)
+      for (const c of floorColliders) removeCollider(c)
+      floorColliders = []
+      floorsBuilt = 0
+      scaffold.clear()
       for (const c of fixedColliders) removeCollider(c)
       fixedColliders = []
     },
@@ -914,6 +1019,8 @@ export function createHouse(root, fx) {
       while (rows < plan.rows && plan.rowEnd[rows] <= landed) rows++
       builtRows = rows
       setWallColliders(rows)
+      syncFloors()
+      scaffold.setRows(rows, 99)
       lastPct = Math.floor((landed / plan.pieces.length) * 100)
       paintLabel(lastPct)
       uniforms.uSlot1.value = launched
@@ -965,6 +1072,7 @@ export function createHouse(root, fx) {
     startFinale() {
       if (!plan || flowerT >= 0) return
       flowerT = 0
+      scaffold.teardown()
       stems.count = heads.count = stems.userData.spots.length
     },
     // Smash the finished house at world point `at`, pushed along unit `dir`:
@@ -974,6 +1082,10 @@ export function createHouse(root, fx) {
       if (!plan || debris) return
       turnAll()
       setWallColliders(0)
+      scaffold.clear()
+      for (const c of floorColliders) removeCollider(c)
+      floorColliders = []
+      floorsBuilt = 0
       for (const e of openings) placeOpening(e, 0) // frames + glass pop out
       for (const i of anim) animOn[i] = 0
       anim.length = 0
@@ -1028,8 +1140,14 @@ export function createHouse(root, fx) {
       for (const e of openings) if (!e.shown) e.shown = true
     },
 
-    update(dt, elapsed, listenerDist) {
+    // Scaffolding levels standing now, and the top deck height (0 = none).
+    get scaffoldTop() {
+      return scaffold.top
+    },
+    update(dt, elapsed, listenerDist, viewer = null) {
       lastListener = listenerDist
+      scaffold.update(dt)
+      updateDoor(dt, viewer)
       const pulse = 0.5 + 0.5 * Math.sin(elapsed * 6)
       slotMat.opacity = hover ? 0.8 : bonus ? 0.6 + pulse * 0.3 : 0.5 + pulse * 0.2
       slotMat.color.copy(bonus ? (hover ? BONUS_HOVER : BONUS_COLOR) : hover ? SLOT_HOVER : SLOT_COLOR)
@@ -1171,7 +1289,7 @@ export function createHouse(root, fx) {
           heads.instanceMatrix.needsUpdate = true
           if (heads.instanceColor) heads.instanceColor.needsUpdate = true
         }
-        if (!wrecked && listenerDist < 70 && (smokeTimer -= dt) <= 0) {
+        if (!wrecked && !plan.flat && listenerDist < 70 && (smokeTimer -= dt) <= 0) {
           smokeTimer = 0.16
           const p = plan.pieces[plan.pieces.length - 1]
           fx.burst('smoke', hx + p.x, p.y + 0.15, hz + p.z, { count: 1 })
@@ -1193,6 +1311,34 @@ export function createHouse(root, fx) {
         }
       }
     },
+  }
+
+  // The door opens as you come near and shuts behind you: a springy swing with a creak and a clunk.
+  function updateDoor(dt, viewer) {
+    const e = openings[0]
+    if (!plan || !e || e.op.kind !== 'door' || debris || wrecked) return
+    const D = SITE.door
+    let near = false
+    let dist = 99
+    if (viewer && e.shown && !debris) {
+      dist = Math.hypot(viewer.x - (hx + e.center.x), viewer.z - (hz + e.center.z))
+      near = dist < D.open && viewer.y < e.center.y + 3
+    }
+    if (near !== doorOpen) {
+      doorOpen = near
+      if (near) sfx.doorOpen(Math.max(0, 1 - dist / 30))
+    }
+    const target = near ? D.angle : 0
+    const prev = doorAngle
+    doorVel += (target - doorAngle) * D.speed * D.speed * dt
+    doorVel *= Math.exp(-dt * D.speed * 1.3)
+    doorAngle = Math.max(0, Math.min(D.angle * 1.08, doorAngle + doorVel * dt))
+    if (doorAngle === 0 && prev > 0.04 && !near) {
+      sfx.doorClose(Math.max(0, 1 - dist / 30))
+      doorVel = 0
+      if (dist < 20) fx.burst('dust', hx + e.center.x, FOUND + 0.1, hz + e.center.z + 0.3, { count: 2, color: '#d9c4a0', power: 0.5 })
+    }
+    if (Math.abs(doorAngle - prev) > 1e-5 && e.shown && e.t >= 1) placeOpening(e, 1)
   }
 
   // A laid shiny piece becomes a normal brick (clay colour + texture, like the
@@ -1513,7 +1659,9 @@ export function createHouse(root, fx) {
     if (rows !== builtRows) {
       builtRows = rows
       setWallColliders(rows)
+      scaffold.setRows(rows, listenerDist)
     }
+    syncFloors()
     const pct = Math.floor((landed / plan.pieces.length) * 100)
     if (pct !== lastPct) {
       lastPct = pct

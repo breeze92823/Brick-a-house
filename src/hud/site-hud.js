@@ -20,6 +20,11 @@ export const TOOL_ICON = {
   trowel: svg(`<path d="M8 40l22-22 14 14-22 22z" fill="#dfe6f0" ${O}/><path d="M37 25l8-8" ${O}/><rect x="42" y="6" width="9" height="20" rx="4" transform="rotate(45 46 16)" fill="#b8763f" ${O}/>`),
   drill: svg(`<rect x="8" y="16" width="34" height="16" rx="4" fill="#38e06a" ${O}/><path d="M42 21h8v6h-8z" fill="#2a2f3a" ${O}/><path d="M50 24h8" ${O}/><path d="M16 32h12l-2 20H16z" fill="#2a2f3a" ${O}/>`),
   golden: svg(`<path d="M30 22h6v36h-6z" fill="#ffc21f" ${O}/><path d="M12 10h40v14H12z" fill="#ffd23a" ${O}/><path d="M52 12l8 5-8 5z" fill="#ffd23a" ${O}/><circle cx="33" cy="17" r="3" fill="#fff6c0"/>`),
+  tongs: svg(`<path d="M24 6l8 30M40 6l-8 30" fill="none" stroke="#ff8a1f" stroke-width="7" stroke-linecap="round"/><path d="M24 6l8 30M40 6l-8 30" fill="none" ${O}/><rect x="14" y="38" width="36" height="16" rx="3" fill="#d9603f" ${O}/><circle cx="32" cy="22" r="4" fill="#2a2f3a" ${O}/>`),
+  backpack: svg(`<rect x="14" y="18" width="36" height="40" rx="8" fill="#e2513b" ${O}/><rect x="20" y="38" width="24" height="12" rx="3" fill="#b83a28" ${O}/><rect x="16" y="6" width="32" height="12" rx="3" fill="#d9603f" ${O}/>`),
+  mortargun: svg(`<rect x="8" y="20" width="34" height="16" rx="4" fill="#b45cff" ${O}/><path d="M42 23h14v10H42z" fill="#dfe6f0" ${O}/><rect x="14" y="8" width="14" height="12" rx="3" fill="#c9c6bf" ${O}/><path d="M14 36h10l-2 20h-8z" fill="#2a2f3a" ${O}/>`),
+  laser: svg(`<rect x="6" y="26" width="38" height="12" rx="3" fill="#ffd23a" ${O}/><rect x="20" y="20" width="10" height="6" fill="#38e06a" ${O}/><path d="M44 32h16" stroke="#ff3b6b" stroke-width="5" stroke-linecap="round"/>`),
+  robot: svg(`<rect x="20" y="10" width="24" height="22" rx="5" fill="#4fd8ff" ${O}/><path d="M26 20h12" stroke="#7fffd0" stroke-width="5" stroke-linecap="round"/><path d="M20 28L8 44M44 28l12 16" fill="none" stroke="#c9d3e0" stroke-width="7" stroke-linecap="round"/><path d="M20 28L8 44M44 28l12 16" fill="none" ${O}/><rect x="22" y="34" width="20" height="20" rx="4" fill="#4fd8ff" ${O}/>`),
 }
 const PILE_ICON = svg(`<rect x="6" y="22" width="52" height="22" rx="3" fill="#e2603b" ${O}/><path d="M6 33h52M24 22v11M42 33v11" stroke="#10203a" stroke-width="3"/><path d="M14 27h6M32 38h6" stroke="#ffb08a" stroke-width="3" stroke-linecap="round"/>`)
 
@@ -127,6 +132,21 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
   grab.addEventListener('pointercancel', release)
   grab.addEventListener('lostpointercapture', release)
 
+  // --- DROP (Team Stack): Q, or the touch button next to GRAB ---
+  const dropBtn = el('button', 'drop-btn', `<span class="dico">${PILE_ICON}</span><span class="dlbl outline">DROP <b>0</b></span><span class="dkey outline"><kbd>Q</kbd></span>`)
+  dropBtn.type = 'button'
+  const dropNum = dropBtn.querySelector('b')
+  let dropTapped = false
+  let shownDrop = -1
+  dropBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    dropTapped = true
+    dropBtn.classList.remove('press')
+    void dropBtn.offsetWidth
+    dropBtn.classList.add('press')
+  })
+
   // --- Pointer, exit countdown, end panel ---
   const pointer = el('div', 'guide-pointer', '<i></i>')
   const crosshair = el('div', 'crosshair')
@@ -185,7 +205,7 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
   const barTop = el('div', 'letterbox top')
   const barBottom = el('div', 'letterbox bottom', `<span class="skip outline">${touchSkip ? 'TAP' : 'PRESS ANY KEY'} TO SKIP</span>`)
 
-  root.append(flash, barTop, barBottom, crosshair, panel, hubBtn, carry, hotbar, grab, pointer, exit, banner, ring, gradeWrap, combo, reward, end)
+  root.append(flash, barTop, barBottom, crosshair, panel, hubBtn, carry, hotbar, grab, dropBtn, pointer, exit, banner, ring, gradeWrap, combo, reward, end)
 
   const bump = (e) => {
     e.classList.remove('bump')
@@ -397,6 +417,22 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
     takeToss() {
       const t = tossTapped
       tossTapped = false
+      return t
+    },
+    // DROP shows how many plain bricks you would unload (0 hides it).
+    setDrop(n) {
+      if (n === shownDrop) return
+      if (n > 0 && shownDrop <= 0) {
+        dropBtn.classList.remove('on')
+        void dropBtn.offsetWidth
+      }
+      shownDrop = n
+      dropBtn.classList.toggle('on', n > 0)
+      if (n > 0) dropNum.textContent = n
+    },
+    takeDrop() {
+      const t = dropTapped
+      dropTapped = false
       return t
     },
     // Seconds until the next placement, shown on the selected tool slot.

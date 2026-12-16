@@ -1,12 +1,20 @@
 import './hud.css'
-import { ADS, BOOSTS, CLASSES, CODES, DAILY, DAILY_REWARDS, EGGS, MACHINES, NEWS, OFFER, PETS, PLAYTIME_GIFTS, RARITY_COLORS, TOOLS, TROWELS, UPGRADES, WHEEL } from '../config.js'
+import { ADS, BOOSTS, CLASSES, CODES, DAILY, DAILY_REWARDS, EGGS, MACHINES, NEWS, OFFER, OFFLINE, PETS, PLAYTIME_GIFTS, RARITY_COLORS, REBIRTH, TOOL_SHOP, TOOLS, TROWELS, UNLOCKS, UPGRADES, WHEEL } from '../config.js'
 import {
   addBoost,
   addPet,
   boostActive,
   cashHourActive,
   changed,
+  claimQuest,
   coinMultiplier,
+  offlineHours,
+  offlinePerHour,
+  offlineReward,
+  questList,
+  rebirth,
+  rebirthBonus,
+  rebirthNeed,
   earnCoins,
   equipPet,
   giveCoins,
@@ -17,7 +25,7 @@ import {
   upgradeLevel,
   upgradePrice,
 } from '../save.js'
-import { claimDailyReward, claimFreeSpin } from '../sync.js'
+import { claimDailyReward, claimFreeSpin, onWelcome } from '../sync.js'
 import { duck, isReady, setMusic, setSfx, sfx } from '../audio.js'
 import * as bloxity from '../bloxity.js'
 import { canShowAds, onVideoState, videoItems, watchAd, watchVideo } from '../rewards.js'
@@ -85,6 +93,7 @@ export function createHud(game) {
     ['shop', 'SHOP', ICON.shop, 'B'],
     ['upgrades', 'UPGRADES', ICON.bolt, 'TAB', 'site-only'],
     ['pets', 'PETS', ICON.paw, 'J'],
+    ['quests', 'QUESTS', ICON.star, 'K'],
     ['stats', 'STATS', ICON.stats, 'TAB', 'hub-only'],
     ['news', 'NEWS', ICON.news, 'F', 'hub-only'],
   ]
@@ -297,6 +306,7 @@ export function createHud(game) {
     classes: { title: 'CLASSES', icon: ICON.hat, head: '#9b3fe2' },
     wheel: { title: 'SPIN THE WHEEL', icon: ICON.wheel, head: '#ff5fc0' },
     tools: { title: 'TOOL SHOP', icon: TOOL_ICON.trowel, head: '#e2803b' },
+    quests: { title: 'QUESTS', icon: ICON.star, head: '#2fb84a' },
   }
   let current = null // { id, win, body, zone, tab }
   const sessionStart = performance.now()
@@ -454,11 +464,17 @@ export function createHud(game) {
       for (const u of UPGRADES) {
         const lvl = upgradeLevel(u.id)
         const max = lvl >= u.max
+        // Easy at first: some upgrades wait until you have built a house or two.
+        if ((u.unlock ?? 0) > (profile.housesBuilt ?? 0)) {
+          html += `<div class="card locked"><div class="art">${ICON.lock}</div><h3>???</h3><p>Build ${u.unlock} house${u.unlock === 1 ? '' : 's'} to unlock</p><button class="btn grey" type="button">LOCKED</button></div>`
+          continue
+        }
         const pips = Array.from({ length: u.max }, (_, i) => `<span class="pip ${i < lvl ? 'on' : ''}"></span>`).join('')
         html += `<div class="card"><div class="art">${ICON[u.icon] ?? ICON.bolt}</div><h3>${u.name}</h3><div class="pips">${pips}</div><p>${u.desc}</p>
           ${max ? '<button class="btn grey" type="button">MAXED!</button>' : priceBtn('upgrade', u.id, upgradePrice(u))}</div>`
       }
-      return html + '</div>'
+      const away = (profile.housesBuilt ?? 0) >= 1 ? `<p class="note">Away earnings: ${coin}${fmt(offlinePerHour() * (1 + rebirthBonus()))} an hour, up to ${offlineHours()} hours.</p>` : ''
+      return html + '</div>' + away
     },
     machines() {
       let html = '<div class="grid">'
@@ -483,14 +499,23 @@ export function createHud(game) {
     },
     tools() {
       let html = '<div class="grid">'
+      // Only what you own plus the next TOOL_SHOP.ahead; the rest wait behind padlocks.
+      let ahead = 0
+      let locked = 0
       for (const t of TOOLS) {
         const owned = profile.tools.includes(t.id)
         const on = profile.tool === t.id
-        const stats = [t.carry ? `+${t.carry} carry` : null, t.grab > 1 ? `grab ${t.grab}` : null, t.lay > 1 ? `x${t.lay} laying` : null].filter(Boolean).join(' &middot; ') || 'The basics'
+        if (!owned && ahead >= TOOL_SHOP.ahead) {
+          if (locked++ < 2) html += `<div class="card locked"><div class="art">${ICON.lock}</div><h3>???</h3><p>Buy the tools before it to see it</p><button class="btn grey" type="button">LOCKED</button></div>`
+          continue
+        }
+        if (!owned) ahead++
+        const stats = [t.carry ? `+${t.carry} carry` : null, t.grab > 1 ? `grab ${t.grab}` : null, t.lay > 1 ? `x${t.lay} laying` : null, t.reach ? `+${t.reach} m reach` : null, t.twin ? `${Math.round(t.twin * 100)}% double lay` : null].filter(Boolean).join(' &middot; ') || 'The basics'
         html += `<div class="card ${on ? 'equipped' : owned ? 'owned' : ''}"><div class="art">${TOOL_ICON[t.id] ?? TOOL_ICON.hand}</div><h3>${t.name}</h3><p>${t.desc}</p><p><b>${stats}</b></p>
           ${on ? '<button class="btn grey" type="button">EQUIPPED</button>' : owned ? `<button class="btn blue" type="button" data-act="equipTool" data-arg="${t.id}">EQUIP</button>` : priceBtn('buyTool', t.id, t.price)}</div>`
       }
-      return html + '</div><p class="note">Tools work at every build site. Press 1-5 to switch.</p>'
+      const hidden = TOOLS.filter((t) => !profile.tools.includes(t.id)).length - TOOL_SHOP.ahead
+      return html + `</div><p class="note">Tools work at every build site. Press 1-6 to switch.${hidden > 0 ? ` ${hidden} more tool${hidden === 1 ? '' : 's'} to discover!` : ''}</p>`
     },
     wheel() {
       const now = Date.now()
@@ -503,7 +528,30 @@ export function createHud(game) {
       if (!freeReady) html += adBtn('free-spin', 'WATCH AD: SPIN')
       return html + '</div><p class="note">One free spin every 15 minutes.</p>'
     },
+    quests() {
+      let html = '<div class="section-title">Quests</div><div class="grid">'
+      for (const q of questList()) {
+        html += `<div class="card ${q.done ? 'quest-done' : ''}"><div class="art" style="width:52px;height:52px">${q.done ? ICON.trophy : ICON.star}</div><h3>${q.text}</h3>
+          <div class="bar"><i style="width:${(q.progress / q.n) * 100}%"></i></div><p><b>${fmt(q.progress)} / ${fmt(q.n)}</b></p>
+          ${q.done ? `<button class="btn gold pulse" type="button" data-act="quest" data-arg="${q.slot}">CLAIM ${coin}${fmt(q.coins)}</button>` : `<button class="btn grey" type="button">${coin}${fmt(q.coins)}</button>`}</div>`
+      }
+      html += '</div>'
+      // Rebirth: a fresh start for a permanent coin bonus.
+      const need = rebirthNeed()
+      const can = profile.wins >= need
+      if ((profile.housesBuilt ?? 0) >= UNLOCKS.rebirthHint || profile.rebirths > 0 || can) {
+        const pct = Math.min(1, profile.wins / need)
+        html += `<div class="section-title">Rebirth${profile.rebirths ? ` (x${profile.rebirths})` : ''}</div>
+          <div class="card rebirth-card"><div class="art big">${ICON.star}</div>
+          <p>Start fresh with ${coin}${fmt(REBIRTH.startCoins)} and a <b>permanent +${Math.round(REBIRTH.bonus * 100)}% coins</b> for good. Tools, upgrades and machines reset; Wins, pets, classes and houses stay.</p>
+          <div class="bar"><i style="width:${pct * 100}%"></i></div><p><b>${trophy} ${fmt(profile.wins)} / ${fmt(need)} Wins</b></p>
+          ${can ? `<button class="btn red" type="button" data-act="rebirth">${rebirthArmed ? 'SURE? TAP AGAIN!' : 'REBIRTH!'}</button>` : '<button class="btn grey" type="button">NOT YET</button>'}</div>`
+        if (profile.rebirths) html += `<p class="note">Rebirth bonus now: +${Math.round(rebirthBonus() * 100)}% coins</p>`
+      }
+      return html
+    },
   }
+  let rebirthArmed = false
 
   // --- Actions (event delegation on the open window) ---
   function fail(btn, msg) {
@@ -684,6 +732,42 @@ export function createHud(game) {
         changed({ type: 'tool' })
         sfx.equip()
         break
+      case 'quest': {
+        const got = claimQuest(Number(arg))
+        if (!got) return
+        sfx.claim()
+        const r = btn.getBoundingClientRect()
+        flyCoins(0, 0, 0, 10, { x: r.left + r.width / 2, y: r.top })
+        for (let i = 0; i < 8; i++) sparkAt(r.left + r.width / 2, r.top + r.height / 2)
+        toast(`Quest complete! +${fmt(got)} coins`, 'gold')
+        break
+      }
+      case 'rebirth':
+        if (!rebirthArmed) {
+          rebirthArmed = true
+          setTimeout(() => {
+            rebirthArmed = false
+            if (current?.id === 'quests') render()
+          }, 3500)
+          break
+        }
+        rebirthArmed = false
+        if (!rebirth()) return fail(btn, `Needs ${rebirthNeed()} Wins`)
+        close(true)
+        sfx.rebirth()
+        game.celebrate?.()
+        setTimeout(
+          () =>
+            reward({
+              art: ICON.star,
+              title: `REBIRTH ${profile.rebirths}!`,
+              text: `Coins now pay <b>+${Math.round(rebirthBonus() * 100)}%</b> forever.<br>Fresh start: ${fmt(profile.coins)} coins. Go build!`,
+              ray: 'rgba(255, 120, 220, 0.4)',
+              sound: 'claim',
+            }),
+          1300,
+        )
+        return
       case 'spin':
         spin(arg, btn)
         return
@@ -814,7 +898,7 @@ export function createHud(game) {
   }
 
   // --- Keys ---
-  const KEYS = { KeyB: 'shop', KeyJ: 'pets', Tab: 'stats', KeyF: 'news', KeyG: 'rewards' }
+  const KEYS = { KeyB: 'shop', KeyJ: 'pets', Tab: 'stats', KeyF: 'news', KeyG: 'rewards', KeyK: 'quests' }
   window.addEventListener(
     'keydown',
     (e) => {
@@ -874,8 +958,40 @@ export function createHud(game) {
     game.profileChanged?.(what)
   })
 
+  // --- Welcome back (OFFLINE): coins for the time away, x2 with an ad, a comeback gift ---
+  function welcomeBack(seconds) {
+    const r = offlineReward(seconds)
+    if (!r || r.coins <= 0) return
+    const h = Math.floor(r.seconds / 3600)
+    const m = Math.floor((r.seconds % 3600) / 60)
+    const away = h >= 48 ? `${Math.floor(h / 24)} days` : h ? `${h}h ${m}m` : `${m} min`
+    giveCoins(r.coins, 'offline')
+    const show = () =>
+      reward({
+        art: ICON.clock,
+        title: 'WELCOME BACK!',
+        text: `You were away ${away}.<br>Your houses paid rent${upgradeLevel('workers') ? ' and your builders kept working' : ''}:<br><b>+${fmt(r.coins)} coins</b>${r.capped ? `<br><small>(${offlineHours()} h max: get the Offline Vault upgrade for more)</small>` : ''}${r.comeback ? `<br>Comeback gift: a Golden Egg + x2 Cash for ${OFFLINE.comebackBoost} min!` : ''}`,
+        ray: 'rgba(120, 220, 255, 0.4)',
+        sound: 'welcome',
+        extra: { placement: 'double-coins', label: 'WATCH AD: x2 COINS', run: () => giveCoins(r.coins, 'ad') },
+        after: (pt) => {
+          flyCoins(0, 0, 0, 14, pt)
+          if (r.comeback) {
+            addBoost(OFFLINE.comebackBoost)
+            setTimeout(() => hatch('golden', true), 700)
+          }
+        },
+      })
+    // Wait for the loading screen / a world fade to clear.
+    setTimeout(show, 1200)
+  }
+  onWelcome(welcomeBack)
+
   // --- Per frame ---
   let secondTimer = 0
+  let unlockSeen = false // the first check only sets the buttons up (no NEW! toasts on load)
+  let questsReady = 0
+  let questsSeen = false
   let freeSpinWasReady = null
   let giftWasReady = false
   const tmp = { x: 0, y: 0 }
@@ -907,6 +1023,29 @@ export function createHud(game) {
     giftWasReady = giftReady
     sideButtons.shop.classList.toggle('has-badge', profile.offerCycle !== offerCycle() && profile.coins >= OFFER.price)
     sideButtons.pets.classList.toggle('has-badge', profile.pets.length === 0 && profile.coins >= EGGS.brick.price)
+    // Easy at first: PETS and the crate appear as you build; a NEW! toast the moment they do.
+    const built = profile.housesBuilt ?? 0
+    for (const [key, node, label] of [['pets', sideButtons.pets, 'PETS'], ['crate', offer, 'The BUILDER CRATE']]) {
+      const open = built >= UNLOCKS[key]
+      if (node.classList.contains('locked-hide') === open) {
+        node.classList.toggle('locked-hide', !open)
+        if (open && unlockSeen) {
+          sfx.levelUp()
+          toast(`NEW! ${label} unlocked!`, 'gold')
+          node.classList.add('just-unlocked')
+          setTimeout(() => node.classList.remove('just-unlocked'), 2600)
+        }
+      }
+    }
+    unlockSeen = true
+    const ready = questList().filter((q) => q.done).length
+    sideButtons.quests.classList.toggle('has-badge', ready > 0)
+    if (ready > questsReady && questsSeen) {
+      sfx.questDone()
+      toast('Quest complete! Claim it in QUESTS (K)', 'gold')
+    }
+    questsReady = ready
+    questsSeen = true
     const freeReady = now >= profile.nextFreeSpin
     if (freeReady && freeSpinWasReady === false) {
       sfx.notify()
@@ -957,6 +1096,7 @@ export function createHud(game) {
       play.classList.toggle('hidden', !on)
     },
     hatch: (eggId, free = true) => hatch(eggId, free),
+    welcomeBack, // (dev) welcomeBack(seconds away)
     // Site HUD on: hides the hub-only buttons (PLAY, crate, gift, STATS, NEWS),
     // shows UPGRADES and moves the currencies / sound toggles out of the site panel's way.
     setSiteMode(on) {

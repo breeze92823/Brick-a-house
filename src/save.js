@@ -1,4 +1,4 @@
-import { CLASSES, ECONOMY, MACHINES, PETS, TOOLS, UPGRADES } from './config.js'
+import { CLASSES, ECONOMY, MACHINES, OFFLINE, PETS, QUESTS, REBIRTH, TOOLS, UPGRADES } from './config.js'
 
 // The local player's profile. It is held in memory only: the game server's copy is the one save
 // (sync.js loads it and sends changes back), so nothing is kept in the browser. A guest's, or an
@@ -36,6 +36,13 @@ const fresh = () => ({
   offerCycle: -1, // the OFFER cycle the crate was bought in
   hatched: 0,
   videoOwned: [], // permanent video items already granted in this save
+  rebirths: 0, // each a permanent +REBIRTH.bonus coin multiplier
+  perfects: 0, // all-time counters the quests move
+  shinies: 0,
+  dropped: 0,
+  stars: 0,
+  questRound: [0, 0, 0], // per quest slot: quests claimed
+  questBase: [0, 0, 0], // per quest slot: its stat when the current quest began
   music: true,
   sfx: true,
   savedAt: 0, // stamp of the last save sent that the server confirmed (sync.js)
@@ -82,11 +89,68 @@ export function petBonus() {
 // Bloxity game events (integrations.js): the server's live multipliers.
 export const eventMult = { coins: 1, wins: 1 }
 export function coinMultiplier() {
-  let m = 1 + petBonus() + upgradeValue('luck')
+  let m = 1 + petBonus() + upgradeValue('luck') + rebirthBonus()
   m *= eventMult.coins
   if (boostActive()) m *= 2
   if (cashHourActive()) m *= ECONOMY.cashHour.multiplier
   return m
+}
+
+export const rebirthBonus = () => (profile.rebirths ?? 0) * REBIRTH.bonus
+
+// --- Welcome back (OFFLINE) ---------------------------------------------------
+// What `seconds` away paid: rent on every house built + hired builders, capped at the vault's hours.
+export function offlineHours() {
+  return OFFLINE.baseHours + upgradeValue('vault')
+}
+export function offlinePerHour() {
+  return OFFLINE.perHour + Math.min(OFFLINE.rentCap, (profile.housesBuilt ?? 0) * OFFLINE.rentPerHouse) + upgradeValue('workers')
+}
+export function offlineReward(seconds) {
+  if (!(seconds >= OFFLINE.minMinutes * 60)) return null
+  const hours = Math.min(seconds / 3600, offlineHours())
+  const coins = Math.round(hours * offlinePerHour() * (1 + rebirthBonus()))
+  return { seconds, hours, capped: seconds / 3600 > offlineHours(), coins, comeback: seconds >= OFFLINE.comebackDays * 86400 }
+}
+
+// --- Quests (QUESTS) -------------------------------------------------------------
+// Slot i shows pool[(i + 3 * round) % pool.length], its target and pay growing by QUESTS.grow each round.
+export function questList() {
+  return [0, 1, 2].map((slot) => {
+    const round = profile.questRound?.[slot] ?? 0
+    const def = QUESTS.pool[(slot + 3 * round) % QUESTS.pool.length]
+    const k = Math.pow(QUESTS.grow, round)
+    const n = Math.max(1, Math.round(def.n * k))
+    const progress = Math.max(0, Math.min(n, (profile[def.stat] ?? 0) - (profile.questBase?.[slot] ?? 0)))
+    return { slot, def, n, progress, done: progress >= n, coins: Math.round((def.coins * k) / 10) * 10, text: n === 1 && def.one ? def.one : def.text.replace('{n}', n) }
+  })
+}
+// Pays a finished quest and deals the slot's next one (counting from now). Returns the coins, or 0.
+export function claimQuest(slot) {
+  const q = questList()[slot]
+  if (!q?.done) return 0
+  profile.questRound = [...(profile.questRound ?? [0, 0, 0])]
+  profile.questBase = [...(profile.questBase ?? [0, 0, 0])]
+  profile.questRound[slot]++
+  const next = questList()[slot]
+  profile.questBase[slot] = profile[next.def.stat] ?? 0
+  return giveCoins(q.coins, 'quest')
+}
+
+// --- Rebirth (REBIRTH) -------------------------------------------------------------
+export const rebirthNeed = () => REBIRTH.needWins + (profile.rebirths ?? 0) * REBIRTH.perRebirth
+export function rebirth() {
+  if (profile.wins < rebirthNeed()) return false
+  profile.rebirths = (profile.rebirths ?? 0) + 1
+  profile.coins = REBIRTH.startCoins
+  profile.tools = ['hand']
+  profile.tool = 'hand'
+  profile.upgrades = {}
+  profile.machines = ['wheelbarrow']
+  profile.machine = 'wheelbarrow'
+  changed({ type: 'rebirth' })
+  changed({ type: 'tool' }) // the Tool Shop pedestals and hotbar start over
+  return true
 }
 
 // Earned coins (rewards, pickups): multipliers apply. Returns the amount given.

@@ -35,7 +35,27 @@
 .team-strip .tm.me { background: rgba(43, 107, 58, 0.85); }
 .team-strip .tm.gone { opacity: 0.5; }
 .team-strip .tm.afk { opacity: 0.7; }
+/* Upright screens: the NEXT panel fills the top, so the strip hangs under it (--panel-bottom, set by
+   site-hud.js), narrow enough to pass between the money and the side menu. */
+@media (orientation: portrait) {
+  .team-strip { top: calc(var(--panel-bottom, 200px) + 8px); max-width: calc(100vw - 200px); }
+}
 @media (max-width: 600px) {
-  .team-strip { max-width: 60vw; top: calc(env(safe-area-inset-top, 0px) + 56px); }
   .team-strip .tm b { max-width: 5.5em; }
+}
+/* Short landscape screens: the menu is a row along the top right, so the strip sits under the top row,
+   against the NEXT panel's left side (its width is in site-hud.css), in compact chips. */
+@media (orientation: landscape) and (max-height: 520px) {
+  .team-strip {
+    top: calc(env(safe-area-inset-top, 0px) + 66px);
+    left: auto;
+    right: calc(env(safe-area-inset-right, 0px) + min(42vw, 330px) + 16px);
+    transform: none;
+    width: max-content;
+    max-width: 200px;
+    gap: 4px;
+  }
+  .team-strip .tm { gap: 3px; padding: 1px 6px 1px 3px; border-width: 2px; }
+  .team-strip .tm i { width: 10px; height: 10px; }
+  .team-strip .tm b { max-width: 4em; }
 }

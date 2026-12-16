@@ -14,6 +14,25 @@ let owner = '' // the account the in-memory profile belongs to ('' = guest progr
 let toast = () => {}
 export const setSyncToast = (fn) => (toast = fn)
 
+// Welcome back: the seconds since this account's last save, once per page (the HUD turns it into
+// coins, see save.js offlineReward). Held until a listener is there.
+let welcome = null
+let welcomeFn = null
+let welcomed = false
+export function onWelcome(fn) {
+  welcomeFn = fn
+  if (welcome !== null) {
+    fn(welcome)
+    welcome = null
+  }
+}
+function greet(seconds) {
+  if (welcomed || !(seconds > 0)) return
+  welcomed = true
+  if (welcomeFn) welcomeFn(seconds)
+  else welcome = seconds
+}
+
 // Server times are on its clock; the profile keeps them on this device's.
 const local = (t) => (t > 0 ? t - (serverNow() - Date.now()) : 0)
 function serverFields(m) {
@@ -48,6 +67,8 @@ onNet('progress', (m) => {
   if (!keep) replaceProfile(m)
   serverFields(m)
   changed({ type: 'load' })
+  // savedAt is this device family's clock at the last confirmed save: the time since is time away.
+  if (!keep && m.savedAt > 0) greet((Date.now() - m.savedAt) / 1000)
 })
 onNet('noProgress', (m) => {
   uid = m?.signedIn ? net.userId : ''

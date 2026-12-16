@@ -761,3 +761,26 @@
 /* Rewarded-ad button on a reward popup, and the portal's background_transparency setting. */
 .reward-card .ad-btn { min-height: 44px; }
 .win, .lobby-ui { opacity: var(--ui-alpha, 0.9); }
+
+/* --- Unlocks, quests, rebirth -------------------------------------------------------- */
+/* Hub buttons appear as you build (config UNLOCKS); the moment one does it pops and glows. */
+.locked-hide { display: none !important; }
+.just-unlocked { animation: unlock-pop 0.9s cubic-bezier(0.3, 1.6, 0.5, 1) 0s 1, unlock-glow 0.6s ease-in-out 0.9s 3; }
+@keyframes unlock-pop { 0% { transform: scale(0.2) rotate(-12deg); } 60% { transform: scale(1.25) rotate(4deg); } 100% { transform: scale(1); } }
+@keyframes unlock-glow { 50% { filter: drop-shadow(0 0 14px #ffe066) brightness(1.25); } }
+.card.locked .art { opacity: 0.6; }
+.card.quest-done { background: #fff6c8; border-color: #e0a800; animation: quest-shine 1.6s ease-in-out infinite; }
+@keyframes quest-shine { 50% { box-shadow: 0 0 0 4px rgba(255, 210, 58, 0.55); } }
+.btn.pulse { animation: btn-pulse 0.9s ease-in-out infinite; }
+@keyframes btn-pulse { 50% { transform: scale(1.07); } }
+.rebirth-card { background: linear-gradient(#fff0fb, #ffe0f5); border-color: #c44ab0; max-width: 520px; margin: 0 auto; }
+.rebirth-card .bar > i { background: linear-gradient(90deg, #ff6ad5, #ffd23a); }
+@media (prefers-reduced-motion: reduce) {
+  .just-unlocked, .card.quest-done, .btn.pulse { animation: none; }
+}
+/* House rating stars on the HOUSE BUILT popup: each lands in turn. */
+.reward-card .stars { display: inline-flex; gap: 6px; font-size: clamp(34px, 7vmin, 52px); line-height: 1; }
+.reward-card .stars i { font-style: normal; color: #5a6478; -webkit-text-stroke: 0.08em #10203a; paint-order: stroke fill; }
+.reward-card .stars i.on { color: #ffd23a; animation: star-land 0.45s cubic-bezier(0.3, 1.8, 0.5, 1) calc(0.45s + var(--i) * 0.32s) both; }
+@keyframes star-land { from { transform: scale(2.6) rotate(-40deg); opacity: 0; } }
+.reward-card small { font-size: 0.7em; opacity: 0.9; }

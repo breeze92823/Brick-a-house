@@ -68,6 +68,49 @@ export function buildPetModel(id) {
   return g
 }
 
+// One frame of a pet following its owner (feet `pos`, heading `facing`): a spot behind and beside
+// them, hopping while moving. `petPos` = { x, y, z, facing, hop, pop } is the pet's own state.
+export function followPet(pet, petPos, dt, elapsed, pos, facing) {
+  // Follow a spot behind and beside the player; hop while moving.
+  const side = facing + Math.PI * 0.75
+  const tx = pos.x + Math.sin(side) * 1.9
+  const tz = pos.z + Math.cos(side) * 1.9
+  const dx = tx - petPos.x
+  const dz = tz - petPos.z
+  const dist = Math.hypot(dx, dz)
+  if (dist > 25) {
+    petPos.x = tx
+    petPos.z = tz
+  }
+  const speed = Math.min(dist * 4, 16)
+  const moving = dist > 0.25
+  if (moving) {
+    petPos.x += (dx / dist) * speed * dt
+    petPos.z += (dz / dist) * speed * dt
+    const want = Math.atan2(dx, dz)
+    const diff = Math.atan2(Math.sin(want - petPos.facing), Math.cos(want - petPos.facing))
+    petPos.facing += diff * Math.min(1, dt * 10)
+    petPos.hop += dt * (8 + speed)
+  } else {
+    const diff = Math.atan2(Math.sin(facing - petPos.facing), Math.cos(facing - petPos.facing))
+    petPos.facing += diff * Math.min(1, dt * 3)
+    petPos.hop = 0
+  }
+  petPos.y += (pos.y - petPos.y) * Math.min(1, dt * 8)
+  petPos.pop = Math.min(1, petPos.pop + dt * 3)
+  const popScale = petPos.pop < 1 ? 1 + Math.sin(petPos.pop * Math.PI) * 0.5 : 1
+  pet.scale.setScalar(popScale * Math.min(1, petPos.pop * 3))
+  const hopY = moving ? Math.abs(Math.sin(petPos.hop)) * 0.35 : Math.abs(Math.sin(elapsed * 3)) * 0.04
+  pet.position.set(petPos.x, petPos.y + hopY, petPos.z)
+  pet.rotation.y = petPos.facing
+  const parts = pet.userData.parts
+  const swing = moving ? Math.sin(petPos.hop * 2) * 0.7 : 0
+  parts.legs.forEach((l, i) => (l.rotation.x = i % 3 === 0 ? swing : -swing))
+  parts.tail.rotation.y = Math.sin(elapsed * (moving ? 18 : 8)) * 0.6
+  parts.head.rotation.x = moving ? 0.1 : Math.sin(elapsed * 1.5) * 0.08
+  parts.head.rotation.z = moving ? 0 : Math.sin(elapsed * 0.9) * 0.12
+}
+
 function paintPlate(c, title, color, name) {
   const ctx = c.getContext('2d')
   ctx.clearRect(0, 0, c.width, c.height)
@@ -154,44 +197,7 @@ export function createCompanions(scene, fx, playerName) {
         setPet(profile.equippedPet, pos)
       }
       if (!pet) return
-      // Follow a spot behind and beside the player; hop while moving.
-      const side = player.facing + Math.PI * 0.75
-      const tx = pos.x + Math.sin(side) * 1.9
-      const tz = pos.z + Math.cos(side) * 1.9
-      const dx = tx - petPos.x
-      const dz = tz - petPos.z
-      const dist = Math.hypot(dx, dz)
-      if (dist > 25) {
-        petPos.x = tx
-        petPos.z = tz
-      }
-      const speed = Math.min(dist * 4, 16)
-      const moving = dist > 0.25
-      if (moving) {
-        petPos.x += (dx / dist) * speed * dt
-        petPos.z += (dz / dist) * speed * dt
-        const want = Math.atan2(dx, dz)
-        const diff = Math.atan2(Math.sin(want - petPos.facing), Math.cos(want - petPos.facing))
-        petPos.facing += diff * Math.min(1, dt * 10)
-        petPos.hop += dt * (8 + speed)
-      } else {
-        const diff = Math.atan2(Math.sin(player.facing - petPos.facing), Math.cos(player.facing - petPos.facing))
-        petPos.facing += diff * Math.min(1, dt * 3)
-        petPos.hop = 0
-      }
-      petPos.y += (pos.y - petPos.y) * Math.min(1, dt * 8)
-      petPos.pop = Math.min(1, petPos.pop + dt * 3)
-      const popScale = petPos.pop < 1 ? 1 + Math.sin(petPos.pop * Math.PI) * 0.5 : 1
-      pet.scale.setScalar(popScale * Math.min(1, petPos.pop * 3))
-      const hopY = moving ? Math.abs(Math.sin(petPos.hop)) * 0.35 : Math.abs(Math.sin(elapsed * 3)) * 0.04
-      pet.position.set(petPos.x, petPos.y + hopY, petPos.z)
-      pet.rotation.y = petPos.facing
-      const parts = pet.userData.parts
-      const swing = moving ? Math.sin(petPos.hop * 2) * 0.7 : 0
-      parts.legs.forEach((l, i) => (l.rotation.x = i % 3 === 0 ? swing : -swing))
-      parts.tail.rotation.y = Math.sin(elapsed * (moving ? 18 : 8)) * 0.6
-      parts.head.rotation.x = moving ? 0.1 : Math.sin(elapsed * 1.5) * 0.08
-      parts.head.rotation.z = moving ? 0 : Math.sin(elapsed * 0.9) * 0.12
+      followPet(pet, petPos, dt, elapsed, pos, player.facing)
     },
   }
 }

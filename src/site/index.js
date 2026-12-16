@@ -17,7 +17,7 @@ import { bake } from '../bake.js'
 import { collectColliders } from '../physics.js'
 import { onKey, isHeld, isLocked } from '../input.js'
 import { falloff, sfx } from '../audio.js'
-import { send } from '../net.js'
+import { onNet, send } from '../net.js'
 import { changed, classInfo, earnCoins, eventMult, giveCoins, giveWins, profile, spendCoins, toolInfo, upgradeValue } from '../save.js'
 import { buildSiteWorld } from './world.js'
 import { buildPile } from './pile.js'
@@ -29,6 +29,7 @@ import { slowmo } from '../timescale.js'
 import { kick, startCinematic, stopCinematic } from '../camera.js'
 import { createWreckingBall } from './wreck.js'
 import { createTeamBuild } from './teamBuild.js'
+import { createStack } from './stack.js'
 import { SPECIALS, brickUniforms, shinyBrickMesh, specialMult, zoneMat } from './kit.js'
 
 // The build site: grab bricks from the pile, carry them to the plot, and lay
@@ -83,6 +84,14 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
   let rebuildBonus = 1 // Coins multiplier on every brick of a rebuild after a smash
   const carry = createCarry(scene, camera)
   carry.root.visible = false
+  // Team Stack (SITE.stack): solo its count is this client's; in a team it is the server's.
+  const stack = createStack(root, fx)
+  const STACK = SITE.stack
+  const CLAY = SITE.colors.pile.map((c) => new Color(c))
+  let localStack = 0
+  let takePending = false
+  let dropQueued = false
+  const stackCount = () => (team.active ? team.stack : localStack)
 
   // Exit mat in the tunnel mouth.
   const exitZone = zoneMat(root, SITE.exit.x, SITE.exit.z, '#4fd8ff', SITE.exit.r)
@@ -138,6 +147,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
   let incoming = 0
   let grabTimer = 0
   let bricksLaid = 0
+  let buildPerfects = 0 // PERFECT presses this build (the star rating)
   let noteStage = -1 // the build stage the melody is in
   let noteIndex = 0 // bricks laid so far in that stage
   let bonusStage = -1 // the stage the bonus slot was rolled for
@@ -208,7 +218,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
   }
   function aimAt(sx, sy) {
     const { origin: a, direction: d } = rayAt(sx, sy)
-    return pile.raycast(a.x, a.y, a.z, d.x, d.y, d.z, SITE.pile.reachRay)
+    return pile.raycast(a.x, a.y, a.z, d.x, d.y, d.z, SITE.pile.reachRay + (currentTool().reach ?? 0))
   }
   // The open block of the house's current layer under this screen point (in reach), or -1.
   function aimPiece(sx, sy) {
@@ -222,6 +232,9 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     if (!active) return
     if (!profile.toss) buyToss()
     else tossQueued = true
+  })
+  onKey('KeyQ', () => {
+    if (active) dropQueued = true
   })
   onKey('KeyH', () => {
     if (active && !profile.holdPlace) buyHold()
@@ -305,7 +318,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       // Snaps into the slot once close enough: laid from here (a short hop in).
       if (!b.missed && !done && house.remaining > 0) {
         house.slotCenter(w)
-        if (b.p.distanceTo(w) < TOSS.magnet) {
+        if (b.p.distanceTo(w) < TOSS.magnet * (currentTool().magnet ?? 1)) {
           b.on = false
           let shot = null
           for (const s of TOSS.shots) if (b.dist >= s[0]) shot = s
@@ -359,6 +372,98 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     return tool ? { kind: 'tool', name: tool.name.toUpperCase(), rest: 'AT THE TOOL SHOP!', price: tool.price } : null
   }
 
+  // --- Team Stack ---
+  // DROP: your plain bricks fly onto the pallet (shiny ones stay in your hands: they pay more laid).
+  function dropToStack() {
+    if (!active || done) return
+    const room = STACK.capacity - stackCount()
+    const n = Math.min(carry.plain, room, 60)
+    if (n <= 0) {
+      sfx.error()
+      ui.toast(room <= 0 ? 'The Team Stack is full! Lay some bricks first.' : 'Only plain bricks go on the stack: lay your shiny ones!', 'bad')
+      return
+    }
+    const top = carry.top()
+    const from = top.pos.clone()
+    const quat = top.quat.clone()
+    const scale = top.scale.clone()
+    carry.removePlain(n)
+    hands?.toss()
+    sfx.toss()
+    team.busy()
+    if (team.active) send('stackDrop', { n })
+    else localStack += n
+    let landedN = 0
+    stack.launchFrom(n, from, quat, scale, () => {
+      landedN++
+      if (!team.active) stack.setCount(Math.min(localStack, stack.count + 1))
+      if (landedN === 1) stack.thunk(n)
+    })
+    profile.dropped = (profile.dropped ?? 0) + n
+    changed({ type: 'stack', amount: n })
+    ui.floatText(`+${n} ON THE STACK`, stack.x, 1.6, stack.z, '#ffe066')
+  }
+  // GRAB at the stack: as many as your tool grabs, flying from the pallet into your hands.
+  function takeFromStack(cap) {
+    const want = Math.min(currentTool().grab, cap - (carry.count + incoming))
+    if (want <= 0 || stackCount() <= 0) return
+    team.busy()
+    if (team.active) {
+      if (takePending) return
+      takePending = true
+      send('stackTake', { n: want })
+      return
+    }
+    const n = Math.min(want, localStack)
+    flyFromStack(n)
+    localStack -= n
+    stack.setCount(localStack)
+  }
+  function flyFromStack(n) {
+    for (let k = 0; k < n; k++) {
+      stack.topWorld(v)
+      v.y -= k * 0.25
+      const slot = grabs.find((g) => !g.on)
+      incoming++
+      if (!slot) {
+        incoming--
+        carry.push(CLAY[(Math.random() * CLAY.length) | 0], 0)
+        continue
+      }
+      slot.on = true
+      slot.t = -k * 0.06
+      slot.p0.copy(v)
+      slot.color.copy(CLAY[(Math.random() * CLAY.length) | 0])
+      slot.kind = 0
+      grabMesh.setColorAt(grabs.indexOf(slot), slot.color)
+      grabMesh.setKind(grabs.indexOf(slot), 0)
+      grabMesh.instanceColor.needsUpdate = true
+    }
+    if (n > 0) {
+      hands?.grab()
+      sfx.grab(carry.count + incoming, 0)
+      fx.burst('dust', stack.x, 0.6, stack.z, { count: 2, color: '#d9c4a0', power: 0.5 })
+    }
+  }
+  onNet('stackGot', (m) => {
+    takePending = false
+    if (active && team.active && m?.n > 0) flyFromStack(m.n)
+  })
+  onNet('stackDropped', (m) => {
+    if (!active || !team.active) return
+    const back = Math.max(0, (m?.asked ?? 0) - (m?.n ?? 0))
+    for (let i = 0; i < back; i++) carry.push(CLAY[i % CLAY.length], 0)
+    if (back) ui.toast('The Team Stack is full! Some bricks came back to you.', 'bad')
+  })
+  // A teammate used bricks you dropped: you get a share of what they earn with them.
+  onNet('stackHelped', (m) => {
+    if (!active || !team.active || !(m?.n > 0)) return
+    const got = earnCoins(pieceCoins() * m.n * STACK.helperShare * classInfo().coins, 'helper')
+    sfx.helped()
+    ui.toast(`TEAM PLAYER! Your team used ${m.n} of your bricks: +${got} coins`, 'gold')
+    ui.flyCoins(stack.x, 1.2, stack.z, Math.min(8, 2 + m.n))
+  })
+
   // --- Tools + stats ---
   const currentTool = () => toolInfo(trial ? trial.id : profile.tool)
   const machine = () => MACHINES.find((m) => m.id === profile.machine) ?? MACHINES[0]
@@ -366,7 +471,8 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
   const laySpeed = () => currentTool().lay * classInfo().build * machine().speed
 
   function hotbarSlots() {
-    const owned = TOOLS.filter((t) => profile.tools.includes(t.id))
+    // The five best tools you own (the list is in price order), plus a free trial of the next one.
+    const owned = TOOLS.filter((t) => profile.tools.includes(t.id)).slice(-5)
     const slots = owned.map((t) => ({ id: t.id, name: t.name, label: t.name.split(' ').pop().toUpperCase() }))
     const next = TOOLS.find((t) => !profile.tools.includes(t.id))
     if (next && (!trialUsed || trial)) {
@@ -532,6 +638,8 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     const gy = ringScreen.on ? ringScreen.y : window.innerHeight / 2
     if (grade === 'perfect') {
       combo++
+      buildPerfects++
+      profile.perfects = (profile.perfects ?? 0) + 1
       sfx.perfect(combo)
       hud.grade('PERFECT!', 'perfect', gx, gy)
       showCombo()
@@ -603,7 +711,16 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       hands?.toss()
     }
     const mult = specialMult(brick.kind)
-    const got = earnCoins(pieceCoins() * mult * bonus * classInfo().coins, 'build')
+    if (brick.kind) profile.shinies = (profile.shinies ?? 0) + 1
+    let got = earnCoins(pieceCoins() * mult * bonus * classInfo().coins, 'build')
+    // Laser Level / Robo Arms: sometimes a second block of the same course goes down for free.
+    const twin = currentTool().twin ?? 0
+    if (twin && !team.active && house.launched < house.layerOpenEnd && Math.random() < twin) {
+      house.launch(1, pos, quat, scale, 0, null, 0)
+      got += earnCoins(pieceCoins() * bonus * classInfo().coins, 'build')
+      const tw = house.nextTarget(new Vector3())
+      setTimeout(() => active && ui.floatText('x2 BLOCKS!', tw.x, tw.y + 0.8, tw.z, '#7fe8ff'), SITE.flight * 1000)
+    }
     house.nextTarget(v)
     const sp = SPECIALS[brick.kind]
     const { x, y, z } = v
@@ -739,6 +856,11 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     const firstBest = !profile.bestBuild || time < profile.bestBuild
     if (firstBest) profile.bestBuild = time
     profile.housesBuilt = (profile.housesBuilt ?? 0) + 1
+    // House rating: one star for finishing, one for beating par time, one for timing (PERFECT share).
+    const ST = SITE.stars
+    const par = spec.needed * ST.parPerBrick
+    const stars = 1 + (time <= par ? 1 : 0) + (bricksLaid > 0 && buildPerfects / bricksLaid >= ST.perfectShare ? 1 : 0)
+    profile.stars = (profile.stars ?? 0) + stars
     send('buildDone') // the server timed it (leaderboards, stats, badges)
     // The camera circles the house; the reward pops as it hands back.
     hud.cinematic(true)
@@ -764,12 +886,12 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       const share = r && !r.full ? Math.max(0, Math.min(1, r.share)) : 1
       const wins = share < 1 ? Math.round(winsFor() * share) : winsFor()
       if (wins > 0) giveWins(wins)
-      const got = earnCoins(spec.coins * rewardMult * share, 'house')
+      const got = earnCoins(spec.coins * rewardMult * share * (1 + ST.coins[stars - 1]), 'house')
       const m = Math.floor(time / 60)
       const s = String(Math.floor(time % 60)).padStart(2, '0')
       ui.reward({
         title: 'HOUSE BUILT!',
-        text: `${houseName} in ${m}:${s}${firstBest ? ' (best!)' : ''}${share < 1 ? `<br>You laid ${r.laid} of ${r.total} bricks: ${Math.round(share * 100)}% of the reward` : ''}<br>+${wins} Win${wins === 1 ? '' : 's'} &nbsp; +${got.toLocaleString('en-US')} coins &nbsp; + a free egg!`,
+        text: `<span class="stars">${[0, 1, 2].map((i) => `<i class="${i < stars ? 'on' : ''}" style="--i:${i}">\u2605</i>`).join('')}</span><br>${stars < 3 ? `<small>${time > par ? `Beat ${Math.floor(par / 60)}:${String(Math.floor(par % 60)).padStart(2, '0')} for a star` : ''}${time > par && !(buildPerfects / Math.max(1, bricksLaid) >= ST.perfectShare) ? ' &middot; ' : ''}${!(buildPerfects / Math.max(1, bricksLaid) >= ST.perfectShare) ? `Hit PERFECT on ${Math.round(ST.perfectShare * 100)}% of bricks for a star` : ''}</small><br>` : ''}${houseName} in ${m}:${s}${firstBest ? ' (best!)' : ''}${share < 1 ? `<br>You laid ${r.laid} of ${r.total} bricks: ${Math.round(share * 100)}% of the reward` : ''}<br>+${wins} Win${wins === 1 ? '' : 's'} &nbsp; +${got.toLocaleString('en-US')} coins &nbsp; + a free egg!`,
         extra: {
           placement: 'double-house',
           label: 'WATCH AD: x2 COINS',
@@ -781,6 +903,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
           hud.showEnd(true)
         },
       })
+      for (let i = 0; i < stars; i++) setTimeout(() => sfx.star(i), 450 + i * 320)
     }
   }
 
@@ -838,6 +961,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
   const pileTarget = { x: pile.x, y: 4.6, z: pile.z }
   const houseTarget = { x: house.center.x, y: 0, z: 0 }
   const slotTarget = new Vector3()
+  const stackTarget = { x: 0, y: 2.6, z: 0 }
 
   function start() {
     send('buildStart', { house: houseId, difficulty: teamDifficulty })
@@ -856,6 +980,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     incoming = 0
     aimedPiece = -1
     bricksLaid = 0
+    buildPerfects = 0
     noteStage = -1
     noteIndex = 0
     bonusStage = -1
@@ -879,6 +1004,8 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     hud.show()
     hud.showEnd(false)
     hud.setProgress(0)
+    localStack = 0
+    if (!team.active) stack.setCount(0, false)
     team.restarted() // a team build: back in step with the server's (fresh) list
   }
   // BUILD AGAIN (no smash): a fresh build of the same house.
@@ -899,6 +1026,9 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     get carrying() {
       return active && carry.count + incoming > 0
     },
+    get carryCode() {
+      return active ? carry.code : ''
+    },
     onLeave(fn) {
       onLeave = fn
     },
@@ -917,6 +1047,8 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       active = true
       root.visible = true
       house.build(spec, houseName)
+      stack.place(spec, house.center)
+      takePending = false
       houseTarget.x = house.center.x
       houseTarget.z = house.center.z + spec.d / 2 + 0.3 + SITE.house.margin * 0.55
       houseTarget.y = 2.6
@@ -971,14 +1103,16 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       updateTosses(dt)
       wreck.update(dt)
       const dHouse = Math.hypot(p.x - house.center.x, p.z - house.center.z)
-      house.update(dt, elapsed, dHouse)
+      house.update(dt, elapsed, dHouse, p)
       team.update(dt)
+      stack.update(dt, elapsed, p)
+      if (team.active && team.stack !== stack.count) stack.setCount(team.stack)
       updateFinale(dt, p)
 
       // Aim at the pile: the brick under the crosshair (or the mouse) lights up.
       const cap = capacity()
       const have = carry.count + incoming
-      const near = pile.near(p.x, p.z) && !done
+      const near = pile.near(p.x, p.z, currentTool().reach ?? 0) && !done
       const room = have < cap
       const touchUi = document.body.classList.contains('touch-ui')
       const centerAim = isLocked() || touchUi || !mouse.on
@@ -989,7 +1123,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       pile.highlight(room ? aimed : -1, elapsed)
 
       // The house: the next brick's slot glows; aim at it to place.
-      const inZone = house.inZone(p.x, p.z) && p.y < 3
+      const inZone = house.inZone(p.x, p.z) && p.y < 3 + house.scaffoldTop // up on the scaffolding counts too
       // A team build: only while this layer still has a piece of yours (else you wait for the others).
       const canPlace = !done && carry.count > 0 && house.remaining > 0 && house.hasMine()
       const waitingFor = team.active && !done && house.remaining > 0 && !house.hasMine() ? team.waiting() : null
@@ -1001,7 +1135,19 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       house.setHover(slotAimed)
       hud.setAim((near && aimed >= 0 && room) || slotAimed)
       const holdOwned = !!profile.holdPlace
+      // At the Team Stack: GRAB takes from it (unless you aim at a slot), DROP unloads your plain bricks.
+      const nearStack = !near && !done && p.y < 2 && stack.near(p.x, p.z)
+      const stackTake = nearStack && room && stackCount() > 0 && !slotAimed
+      hud.setDrop(nearStack && carry.plain > 0 ? carry.plain : 0)
+      if (hud.takeDrop()) dropQueued = true
+      if (dropQueued) {
+        dropQueued = false
+        if (nearStack) dropToStack()
+        else if (carry.plain > 0) ui.toast('Walk to the TEAM STACK pallet in front of the house to drop bricks', 'bad')
+      }
       if (near) hud.setButton(room ? 'grab' : 'full')
+      else if (canPlace && slotAimed && inZone) hud.setButton('place', holdOwned)
+      else if (stackTake) hud.setButton('grab')
       else if (canPlace && inZone) hud.setButton('place', holdOwned)
       else if (canPlace && profile.toss) hud.setButton('toss')
       else hud.setButton(null)
@@ -1019,12 +1165,12 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
             grabTimer = SITE.grabInterval
           } else if (pile.stock <= 0) emptyWarning()
         } else if (near && !room) sfx.full()
-        else if (canPlace && !near) {
-          const j = q.center ? aimedPiece : aimPiece(q.x, q.y)
-          if (j >= 0) {
-            house.pickSlot(j)
-            pressPlace()
-          }
+        else if (canPlace && !near && (q.center ? aimedPiece : aimPiece(q.x, q.y)) >= 0) {
+          house.pickSlot(q.center ? aimedPiece : aimPiece(q.x, q.y))
+          pressPlace()
+        } else if (stackTake) {
+          takeFromStack(cap)
+          grabTimer = SITE.grabInterval
         }
       }
       // Held: the mouse keeps taking what it aims at; E / GRAB also pull the nearest visible brick.
@@ -1033,6 +1179,9 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
         const e = camera.position
         const i = aimed >= 0 ? aimed : keyHold ? pile.assist(e.x, e.y, e.z) : -1
         if (i >= 0 || keyHold) grabAction(i, cap)
+        grabTimer = SITE.grabInterval
+      } else if (stackTake && grabTimer <= 0 && (mouseHeld || keyHold)) {
+        takeFromStack(cap)
         grabTimer = SITE.grabInterval
       }
       if (have < cap) fullWarned = false
@@ -1053,7 +1202,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       // E / PLACE lay the block under the crosshair only.
       if (canPlace && inZone && (ePressed || tapped)) {
         if (slotAimed) pressPlace()
-        else if (buildTime - aimHintAt > 2.5) {
+        else if (!nearStack && buildTime - aimHintAt > 2.5) {
           aimHintAt = buildTime
           sfx.error()
           ui.toast('Aim the crosshair at a glowing spot on the house!', 'bad')
@@ -1135,8 +1284,13 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       let target = null
       if (done) hud.setObjective(...(!smashed ? ['HOUSE COMPLETE!', 'done'] : house.debrisGone ? ['SMASH!', 'full'] : ['SMASHED! KICK THE BRICKS AROUND', 'done']))
       else if (waitingFor && have > 0) {
-        hud.setObjective(waitingFor.length ? `WAITING FOR ${waitingFor.join(', ').toUpperCase()}` : 'WAITING FOR THE TEAM', 'wait')
-        target = houseTarget
+        // Nothing of yours to lay right now: help by stocking the Team Stack.
+        const who = waitingFor.length ? `WAITING FOR ${waitingFor.join(', ').toUpperCase()}` : 'WAITING FOR THE TEAM'
+        hud.setObjective(carry.plain > 0 && stackCount() < STACK.capacity ? `${who}: DROP BRICKS ON THE TEAM STACK` : who, 'wait')
+        target = carry.plain > 0 && !nearStack ? stackTarget : houseTarget
+      } else if (have === 0 && stackCount() > 0 && !near) {
+        hud.setObjective(nearStack ? (touchUi ? 'TAP GRAB FOR TEAM STACK BRICKS' : 'HOLD E OR CLICK: GRAB FROM THE TEAM STACK') : 'GRAB BRICKS FROM THE TEAM STACK', 'go')
+        target = nearStack ? null : stackTarget
       } else if (have === 0 && pile.stock === 0) {
         hud.setObjective('WAIT FOR THE CRANE', 'wait')
         target = pileTarget
@@ -1161,6 +1315,8 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
         target = houseTarget
       }
       pileTarget.y = pile.topY + 1.4
+      stackTarget.x = stack.x
+      stackTarget.z = stack.z
       updateGuide(elapsed, target)
 
       // Zones: the shop mat opens the TOOLS window; the tunnel mat sends you home.

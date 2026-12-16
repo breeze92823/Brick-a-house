@@ -145,6 +145,10 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
     get result() {
       return result
     },
+    // Bricks on the team's Team Stack pallet (the server's count).
+    get stack() {
+      return site()?.stack ?? 0
+    },
     // Called right after house.build() for a team (start = the server's `startGame`).
     begin(start) {
       teamId = start?.teamId ?? ''

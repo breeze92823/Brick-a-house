@@ -188,8 +188,8 @@ export function buildPile(root, fx) {
       return stock
     },
     // Close enough to the pile to work it?
-    near(x, z) {
-      const r = S / 2 + 0.45 + SITE.pile.reach
+    near(x, z, extra = 0) {
+      const r = S / 2 + 0.45 + SITE.pile.reach + extra
       return Math.abs(x - px) < r && Math.abs(z - pz) < r
     },
     raycast,

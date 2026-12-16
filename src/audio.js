@@ -498,6 +498,80 @@ export const sfx = {
     tone({ type: 'triangle', freq: 660, dur: 0.06, vol: 0.12 })
     tone({ type: 'triangle', freq: 990, dur: 0.1, vol: 0.12, t: 0.05 })
   },
+  // The house door swings open (a wooden creak + latch) / shut (a soft clunk). vol by distance.
+  doorOpen(vol = 1) {
+    if (!can() || vol < 0.05) return
+    noise({ dur: 0.05, vol: 0.12 * vol, type: 'bandpass', freq: 2400, q: 4 })
+    tone({ type: 'sawtooth', freq: 180 * jitter(0.05), freqEnd: 260, dur: 0.38, vol: 0.025 * vol, attack: 0.06, t: 0.03 })
+    noise({ dur: 0.35, vol: 0.05 * vol, type: 'bandpass', freq: 900, freqEnd: 1500, q: 6, attack: 0.05, t: 0.03 })
+  },
+  doorClose(vol = 1) {
+    if (!can() || vol < 0.05) return
+    tone({ type: 'sine', freq: 150, freqEnd: 70, dur: 0.14, vol: 0.22 * vol })
+    noise({ dur: 0.06, vol: 0.14 * vol, type: 'bandpass', freq: 1500, q: 3 })
+  },
+  // A scaffold level bolts on: metal clanks climbing with the level, then a ratchet.
+  scaffoldUp(level = 1) {
+    if (!can()) return
+    const k = 1 + Math.min(level, 8) * 0.08
+    for (let i = 0; i < 3; i++) {
+      tone({ type: 'square', freq: 1250 * k * jitter(0.04), dur: 0.04, vol: 0.035, t: i * 0.09 })
+      tone({ type: 'triangle', freq: 2900 * k * jitter(0.04), dur: 0.09, vol: 0.03, t: i * 0.09 })
+      noise({ dur: 0.03, vol: 0.1, type: 'highpass', freq: 4000, t: i * 0.09 })
+    }
+    for (let i = 0; i < 6; i++) noise({ dur: 0.012, vol: 0.06, type: 'highpass', freq: 3000, t: 0.3 + i * 0.035 })
+    bell(mtof(79 + Math.min(level, 6) * 2), 0.32, 0.06, 0.5)
+  },
+  // The scaffolding comes down after the finale: a falling clatter.
+  scaffoldDown() {
+    if (!can()) return
+    for (let i = 0; i < 10; i++) tone({ type: 'square', freq: (1600 - i * 90) * jitter(0.05), dur: 0.03, vol: 0.03, t: i * 0.07 })
+    noise({ dur: 0.6, vol: 0.06, type: 'lowpass', freq: 800, t: 0.2 })
+  },
+  // Bricks dropped onto the Team Stack pallet (n bricks): stacked clay thunks.
+  stackDrop(n = 1) {
+    if (!can()) return
+    const c = Math.min(6, n)
+    for (let i = 0; i < c; i++) {
+      tone({ type: 'sine', freq: (170 + i * 14) * jitter(0.08), freqEnd: 95, dur: 0.08, vol: 0.18, t: i * 0.055 })
+      noise({ dur: 0.04, vol: 0.12, type: 'bandpass', freq: 1000 * jitter(0.2), q: 2, t: i * 0.055 })
+    }
+    bell(mtof(84), c * 0.055, 0.05, 0.4)
+  },
+  // A teammate used bricks you dropped (helper coins).
+  helped() {
+    if (!can()) return
+    bell(mtof(88), 0, 0.07, 0.5)
+    bell(mtof(91), 0.07, 0.06, 0.6)
+  },
+  // Welcome back: a warm rising jingle.
+  welcome() {
+    if (!can()) return
+    duck(2)
+    ;[60, 64, 67, 72, 67, 72, 76].forEach((m, i) => tone({ type: 'triangle', freq: mtof(m), dur: 0.16, vol: 0.08, t: i * 0.09 }))
+    ;[84, 88, 91, 96].forEach((m, i) => bell(mtof(m), 0.6 + i * 0.08, 0.1, 1.2))
+  },
+  // A quest finished.
+  questDone() {
+    if (!can()) return
+    ;[72, 79, 84].forEach((m, i) => tone({ type: 'square', freq: mtof(m), dur: 0.09, vol: 0.06, t: i * 0.07 }))
+    bell(mtof(91), 0.22, 0.1, 0.9)
+  },
+  // Rebirth: a long rising whoosh into a huge chord.
+  rebirth() {
+    if (!can()) return
+    duck(4)
+    noise({ dur: 1.6, vol: 0.16, freq: 200, freqEnd: 9000, q: 0.7, attack: 1.2 })
+    ;[48, 55, 60, 64, 67, 72].forEach((m) => tone({ type: 'sawtooth', freq: mtof(m), dur: 2.4, vol: 0.04, t: 1.3, attack: 0.05 }))
+    ;[84, 88, 91, 96, 100].forEach((m, i) => bell(mtof(m), 1.3 + i * 0.1, 0.12, 1.8))
+  },
+  // One star of the house rating lands (i = 0..2, higher each time).
+  star(i = 0) {
+    if (!can()) return
+    tone({ type: 'sine', freq: 120, freqEnd: 50, dur: 0.18, vol: 0.25 })
+    bell(mtof(84 + i * 4), 0, 0.12, 0.8)
+    noise({ dur: 0.15, vol: 0.06, type: 'highpass', freq: 6000 })
+  },
 }
 
 // A looping engine hum (the crane motor): set(vol, pitch) every frame; silent at vol 0.

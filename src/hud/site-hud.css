@@ -374,6 +374,53 @@ body:not(.touch-ui) .grab-btn .ghint { font-size: 13px; }
 .touch-ui .grab-btn .glbl { font-size: clamp(16px, 4vmin, 22px); }
 .touch-ui .grab-btn.held { transform: scale(0.92); }
 
+/* --- DROP (Team Stack) ------------------------------------------------------------- */
+.drop-btn {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 58px);
+  transform: translateX(-50%);
+  display: none !important;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 6px !important;
+  border-radius: 999px !important;
+  border: 3px solid var(--ink) !important;
+  background: linear-gradient(#fff07a, #ffc21f) !important;
+  box-shadow: 0 4px 0 #a86400, 0 8px 14px rgba(0, 0, 0, 0.25);
+  color: #fff;
+  touch-action: none;
+}
+.drop-btn.on { display: flex !important; animation: drop-in 0.3s cubic-bezier(0.3, 1.6, 0.5, 1); }
+.drop-btn.press { animation: drop-press 0.22s ease-out; }
+@keyframes drop-in { from { transform: translateX(-50%) scale(0.4); opacity: 0; } }
+@keyframes drop-press { 50% { transform: translateX(-50%) scale(0.86) rotate(-4deg); } }
+.drop-btn .dico { width: 24px; height: 24px; }
+.drop-btn .dlbl { font-weight: 700; font-size: 16px; }
+.drop-btn .dkey kbd { font-family: inherit; padding: 0 6px; border-radius: 6px; background: #fff; color: var(--ink); -webkit-text-stroke: 0; font-size: 14px; }
+/* Touch: a round thumb button left of GRAB / PLACE. */
+.touch-ui .drop-btn {
+  left: auto;
+  top: auto;
+  /* Right above the GRAB / PLACE thumb button (same column), clear of the hotbar. */
+  right: calc(var(--safe-r) + var(--pad) + clamp(8px, 2vmin, 12px));
+  bottom: calc(var(--safe-b) + var(--pad) + clamp(140px, 36vmin, 186px) + clamp(88px, 22vmin, 116px) + 12px);
+  width: clamp(72px, 18vmin, 92px);
+  height: clamp(72px, 18vmin, 92px);
+  padding: 0 !important;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0;
+  transform: none;
+  border-width: 4px !important;
+}
+.touch-ui .drop-btn.on { animation: none; }
+.touch-ui .drop-btn.press { animation: drop-press-t 0.22s ease-out; }
+@keyframes drop-press-t { 50% { transform: scale(0.86); } }
+.touch-ui .drop-btn .dico { width: clamp(28px, 7vmin, 38px); height: clamp(28px, 7vmin, 38px); }
+.touch-ui .drop-btn .dlbl { font-size: clamp(13px, 3.4vmin, 17px); }
+.touch-ui .drop-btn .dkey { display: none; }
+
 /* --- Crosshair (first person aim) -------------------------------------------------- */
 .crosshair {
   position: absolute;
@@ -788,4 +835,12 @@ body:not(.touch-ui) .grab-btn.place { background: rgba(120, 90, 0, 0.55) !import
 }
 @media (prefers-reduced-motion: reduce) {
   .reward-pop.on, .reward-pop.on[data-big='1'] { animation-duration: 0.6s; }
+}
+/* Short (landscape phone) screens: DROP sits low, between the hotbar and RUN, clear of the
+   top-right panel and the objective line. */
+@media (max-height: 520px) {
+  .touch-ui .drop-btn {
+    right: calc(var(--safe-r) + var(--pad) + clamp(150px, 38vmin, 190px));
+    bottom: calc(var(--safe-b) + var(--pad) + 4px);
+  }
 }
