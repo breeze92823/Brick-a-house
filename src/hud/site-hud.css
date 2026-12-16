@@ -1,0 +1,727 @@
+/* The build-site HUD (site-hud.js). Shares .hud's base (font, outline text,
+   buttons); sits under the hub HUD (z-index 19 < 20) so its windows, toasts
+   and popups stay on top. Sized with clamp()/vmin for phones to desktops. */
+.site-hud { z-index: 19; }
+.site-hud.hidden { display: none; }
+
+/* --- Top-right panel: NEXT goal, HOUSE BUILT bar, objective ------------------------ */
+.site-panel {
+  position: absolute;
+  right: calc(var(--safe-r) + var(--pad));
+  top: calc(var(--safe-t) + var(--pad));
+  width: min(33vw, 420px);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: clamp(4px, 0.9vmin, 9px);
+}
+.touch-ui .site-panel { top: calc(var(--safe-t) + var(--pad) + 52px); } /* under the touch day / respawn buttons */
+.site-hud .bump { animation: site-bump 0.35s cubic-bezier(0.3, 1.8, 0.5, 1); }
+@keyframes site-bump {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.14); }
+  100% { transform: scale(1); }
+}
+
+.next-goal { display: none; flex-direction: column; align-items: flex-end; gap: 3px; }
+.next-goal.on { display: flex; }
+.next-title {
+  font-weight: 700;
+  font-size: clamp(16px, 3.1vmin, 30px);
+  line-height: 1.1;
+  text-align: right;
+  text-wrap: balance; /* long tool goals wrap inside the panel */
+}
+.next-title .y { color: #ffd21f; }
+.site-hud .next-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 44px;
+}
+.next-bar .cico {
+  flex: none;
+  width: clamp(32px, 5.4vmin, 48px);
+  height: clamp(32px, 5.4vmin, 48px);
+  transform: rotate(-14deg);
+  filter: drop-shadow(0 3px 0 rgba(0, 0, 0, 0.3));
+}
+.next-bar .ntrack {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: clamp(24px, 3.8vmin, 34px);
+  border-radius: 999px;
+  border: 3px solid var(--ink);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.1) 1px, transparent 1.5px) 0 0 / 6px 6px, #1b1f2b;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3);
+  overflow: hidden;
+}
+.next-bar .nfill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(#8dff6a, #34d14a 60%, #1ea636);
+  transition: width 0.3s ease-out;
+}
+.next-bar .ntxt {
+  position: relative;
+  font-weight: 700;
+  font-size: clamp(14px, 2.5vmin, 22px);
+  color: #8dff6a;
+  white-space: nowrap;
+}
+.next-bar.ready .ntxt { color: #fff; }
+.next-bar.ready .ntrack { box-shadow: 0 0 0 3px rgba(182, 255, 58, 0.5), 0 0 16px rgba(125, 255, 92, 0.7); animation: offer-pulse 1.4s ease-in-out infinite; }
+.next-bar:active .ntrack { transform: scale(0.96); }
+@keyframes offer-pulse { 50% { transform: scale(1.04); } }
+.next-bar .nkey {
+  position: absolute;
+  right: -6px;
+  top: -2px;
+  display: none;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 7px;
+  background: #fff;
+  color: var(--ink);
+  border: 2px solid var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+}
+.next-bar .nkey.on { display: block; }
+
+.build-bar { width: 100%; padding-left: 14px; box-sizing: border-box; }
+.build-bar .label {
+  text-align: right;
+  font-weight: 700;
+  font-size: clamp(13px, 2.3vmin, 22px);
+  margin-bottom: 2px;
+}
+.build-bar .track {
+  position: relative;
+  height: clamp(16px, 2.7vmin, 24px);
+  border-radius: 999px;
+  border: 3px solid var(--ink);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.1) 1px, transparent 1.5px) 0 0 / 6px 6px, #1b1f2b;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3);
+}
+.build-bar .fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(#ffe066, #ff9a1f 60%, #e2603b);
+  transition: width 0.25s ease-out;
+}
+.build-bar .shine {
+  position: absolute;
+  inset: 2px 6px auto;
+  height: 30%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.25);
+  pointer-events: none;
+}
+.build-bar .brick {
+  position: absolute;
+  left: -26px;
+  top: 50%;
+  width: clamp(34px, 5.6vmin, 48px);
+  height: clamp(34px, 5.6vmin, 48px);
+  transform: translateY(-50%) rotate(-12deg);
+  z-index: 2;
+  filter: drop-shadow(0 3px 0 rgba(0, 0, 0, 0.3));
+}
+.build-bar .marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  z-index: 1;
+}
+.build-bar .tick {
+  position: absolute;
+  left: -1.5px;
+  top: 2px;
+  bottom: 2px;
+  width: 3px;
+  background: rgba(255, 255, 255, 0.7);
+}
+.build-bar .marker:last-child .tick { display: none; }
+.build-bar .mico {
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: clamp(24px, 3.8vmin, 32px);
+  height: clamp(24px, 3.8vmin, 32px);
+  transform: translate(-50%, 3px);
+  padding: 2px;
+  border-radius: 9px;
+  background: #1b1f2b;
+  border: 2px solid var(--ink);
+  box-sizing: border-box;
+}
+.build-bar .marker.hit .mico { background: #38e06a; }
+.build-bar .marker:last-child .mico {
+  left: auto;
+  right: -4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: clamp(30px, 5vmin, 42px);
+  height: clamp(30px, 5vmin, 42px);
+  z-index: 2;
+}
+
+/* Objective under the bar (right-aligned); the timer is big in the bottom-right corner. */
+.panel-foot {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+  margin-top: clamp(24px, 4.2vmin, 38px); /* clear the milestone icons under the bar */
+}
+.objective {
+  font-weight: 700;
+  font-size: clamp(14px, 2.5vmin, 22px);
+  text-align: right;
+  white-space: nowrap;
+}
+.objective.go { color: #b6ff3a; }
+.objective.full { color: #ffd23a; }
+.objective.done { color: #8dff9a; animation: badge-pulse 1s ease-in-out infinite; }
+.objective.wait { color: #7fd8ff; }
+.build-timer {
+  position: fixed;
+  right: calc(var(--safe-r) + var(--pad));
+  bottom: calc(var(--safe-b) + var(--pad) - 6px);
+  font-weight: 700;
+  font-size: clamp(40px, 7.4vmin, 76px);
+  line-height: 1;
+}
+/* Touch: the corner is the jump cluster, so the timer rides next to the objective. */
+.touch-ui .build-timer { position: static; font-size: clamp(18px, 3.6vmin, 28px); }
+
+/* --- HUB button (above the carry counter) ------------------------------------------- */
+.site-hud { --carry-font: clamp(34px, 6.6vmin, 64px); --carry-bottom: calc(var(--safe-b) + var(--pad)); }
+.site-hud .hub-btn {
+  position: absolute;
+  left: calc(var(--safe-l) + var(--pad));
+  bottom: calc(var(--carry-bottom) + var(--carry-font) * 1.3 + 10px);
+  min-width: 56px;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 3px solid var(--ink);
+  background: linear-gradient(#7fd2ff, #2f8fff);
+  box-shadow: 0 4px 0 #1a4f9e;
+  font-weight: 700;
+  font-size: 18px;
+}
+.site-hud .hub-btn:active { transform: translateY(3px); box-shadow: 0 1px 0 #1a4f9e; }
+
+/* --- Carry counter (bottom-left) ------------------------------------------------------ */
+.carry {
+  position: absolute;
+  left: calc(var(--safe-l) + var(--pad));
+  bottom: var(--carry-bottom);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: var(--carry-font);
+  color: #ff8a4a;
+  line-height: 1;
+}
+.carry .ico { width: 1.3em; height: 1.3em; filter: drop-shadow(0 4px 0 rgba(0, 0, 0, 0.3)); }
+.carry.full { color: #ffd23a; }
+.carry.full .ico { animation: badge-pulse 0.8s ease-in-out infinite; }
+
+/* --- Hotbar --------------------------------------------------------------------------- */
+.hotbar {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--safe-b) + 8px);
+  transform: translateX(-50%);
+  display: flex;
+  gap: clamp(6px, 1.6vmin, 18px);
+  align-items: flex-end;
+}
+.slot {
+  position: relative;
+  width: clamp(54px, 8.5vmin, 84px);
+  height: clamp(60px, 9.5vmin, 92px);
+  display: flex !important;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  border-radius: 14px !important;
+  transition: transform 0.12s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+.slot .sico {
+  width: 72%;
+  aspect-ratio: 1;
+  filter: drop-shadow(0 3px 0 rgba(0, 0, 0, 0.3));
+}
+.slot .slbl { font-weight: 700; font-size: clamp(12px, 2vmin, 18px); white-space: nowrap; color: #ffd23a; }
+.slot .key {
+  position: absolute;
+  left: 2px;
+  top: 0;
+  font-weight: 700;
+  font-size: clamp(14px, 2.4vmin, 22px);
+}
+.slot.on { transform: translateY(-6px) scale(1.08); }
+.slot.on::before {
+  content: '';
+  position: absolute;
+  inset: 4px 2px -2px;
+  border-radius: 14px;
+  background: radial-gradient(circle at 50% 60%, rgba(255, 230, 120, 0.45), transparent 70%);
+  z-index: -1;
+}
+.slot.trial .sico {
+  filter: drop-shadow(0 0 8px rgba(255, 220, 90, 0.9));
+  animation: idle-bob 1.4s ease-in-out infinite;
+}
+.slot.trial .slbl { color: #8dff9a; }
+.slot .try-time {
+  position: absolute;
+  right: -4px;
+  top: 2px;
+  font-weight: 700;
+  font-size: clamp(12px, 2vmin, 16px);
+  color: #ffd23a;
+}
+.touch-ui .slot .key { display: none; }
+
+/* --- Grab ---------------------------------------------------------------------------- */
+.grab-btn {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--safe-b) + clamp(80px, 12vmin, 112px));
+  transform: translateX(-50%) scale(0.6);
+  display: none !important;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 18px 6px 8px !important;
+  border-radius: 999px !important;
+  border: 4px solid var(--ink) !important;
+  background: linear-gradient(#7dff5c, #2fd046 60%, #1ea636) !important;
+  box-shadow: 0 5px 0 #0f6b22, 0 10px 18px rgba(0, 0, 0, 0.3);
+  opacity: 0;
+  transition: transform 0.2s cubic-bezier(0.3, 1.6, 0.5, 1), opacity 0.15s;
+}
+.grab-btn.on { display: flex !important; transform: translateX(-50%) scale(1); opacity: 1; animation: grab-in 0.25s cubic-bezier(0.3, 1.6, 0.5, 1); }
+@keyframes grab-in { from { transform: translateX(-50%) scale(0.5); opacity: 0; } }
+.grab-btn.full { background: linear-gradient(#ffe880, #ffb020) !important; box-shadow: 0 5px 0 #a86400; }
+.grab-btn.toss { background: linear-gradient(#a8f2ff, #2fb6e8) !important; box-shadow: 0 5px 0 #13739a; }
+.grab-btn.held .gico { animation: grab-squeeze 0.22s ease-in-out infinite; }
+@keyframes grab-squeeze { 50% { transform: scale(0.82) rotate(-8deg); } }
+.grab-btn .gico { width: clamp(38px, 6vmin, 52px); height: clamp(38px, 6vmin, 52px); }
+.grab-btn .glbl { font-weight: 700; font-size: clamp(22px, 3.6vmin, 32px); }
+.grab-btn .ghint { font-weight: 600; font-size: clamp(13px, 1.9vmin, 17px); opacity: 0.95; }
+.grab-btn kbd {
+  font-family: inherit;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+  -webkit-text-stroke: 0;
+}
+/* Mouse: just a quiet hint under the crosshair (clicking bricks is the action). */
+body:not(.touch-ui) .grab-btn {
+  top: calc(50% + 22px);
+  bottom: auto;
+  padding: 3px 12px 3px 6px !important;
+  gap: 6px;
+  border: 2px solid rgba(255, 255, 255, 0.5) !important;
+  background: rgba(12, 15, 23, 0.55) !important;
+  box-shadow: none;
+}
+body:not(.touch-ui) .grab-btn.full { background: rgba(120, 80, 0, 0.6) !important; box-shadow: none; }
+body:not(.touch-ui) .grab-btn.toss { background: rgba(20, 100, 140, 0.6) !important; box-shadow: none; }
+body:not(.touch-ui) .grab-btn .gico { width: 22px; height: 22px; }
+body:not(.touch-ui) .grab-btn .glbl { font-size: 15px; }
+body:not(.touch-ui) .grab-btn .ghint { font-size: 13px; }
+/* Touch: a big round thumb button above the jump cluster. */
+.touch-ui .grab-btn {
+  left: auto;
+  right: calc(var(--safe-r) + var(--pad));
+  bottom: calc(var(--safe-b) + var(--pad) + clamp(140px, 36vmin, 186px));
+  width: clamp(88px, 22vmin, 116px);
+  height: clamp(88px, 22vmin, 116px);
+  padding: 0 !important;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0;
+  transform: scale(0.6);
+}
+.touch-ui .grab-btn.on { transform: scale(1); animation: none; }
+.touch-ui .grab-btn .ghint { display: none; }
+.touch-ui .grab-btn .glbl { font-size: clamp(16px, 4vmin, 22px); }
+.touch-ui .grab-btn.held { transform: scale(0.92); }
+
+/* --- Crosshair (first person aim) -------------------------------------------------- */
+.crosshair {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 2px rgba(16, 32, 58, 0.7);
+  transition: transform 0.12s, background 0.12s;
+}
+.crosshair.on { background: #ffd23a; transform: scale(1.6); }
+
+/* --- Edge pointer toward the goal ---------------------------------------------------------- */
+.guide-pointer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  display: none;
+  will-change: transform;
+}
+.guide-pointer.on { display: block; }
+.guide-pointer i {
+  position: absolute;
+  left: -26px;
+  top: -24px;
+  width: 52px;
+  height: 48px;
+  background: #ffd21f;
+  clip-path: polygon(100% 50%, 0 0, 18% 50%, 0 100%);
+  filter: drop-shadow(0 0 0 #10203a) drop-shadow(0 3px 0 rgba(0, 0, 0, 0.35));
+  animation: pointer-nudge 0.7s ease-in-out infinite;
+}
+@keyframes pointer-nudge { 50% { transform: translateX(-8px); } }
+
+/* --- Exit countdown + end panel -------------------------------------------------------------- */
+.exit-count {
+  position: absolute;
+  left: 50%;
+  top: 40%;
+  transform: translate(-50%, -50%);
+  font-weight: 700;
+  font-size: clamp(24px, 5vmin, 46px);
+  color: #7fe0ff;
+  display: none;
+  white-space: nowrap;
+}
+.exit-count.on { display: block; animation: site-bump 0.35s; }
+.stage-banner {
+  position: absolute;
+  left: 50%;
+  top: 34%;
+  transform: translate(-50%, -50%);
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15em;
+  pointer-events: none;
+  white-space: nowrap;
+  max-width: 92vw;
+}
+.stage-banner.on { display: flex; animation: stage-pop 1.5s cubic-bezier(0.3, 1.6, 0.5, 1) forwards; }
+.stage-banner .sb-title {
+  font-weight: 700;
+  font-size: clamp(22px, 5.2vmin, 48px);
+  color: #ffe066;
+  letter-spacing: 0.02em;
+}
+.stage-banner .sb-sub {
+  font-weight: 700;
+  font-size: clamp(15px, 3vmin, 26px);
+  color: #ffffff;
+}
+.stage-banner .sb-sub:empty { display: none; }
+@keyframes stage-pop {
+  0% { transform: translate(-50%, -50%) scale(0.3); opacity: 0; }
+  14% { transform: translate(-50%, -50%) scale(1.12); opacity: 1; }
+  24% { transform: translate(-50%, -50%) scale(1); }
+  78% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+  100% { transform: translate(-50%, -80%) scale(0.96); opacity: 0; }
+}
+/* --- Timing ring, grade pop, combo badge ------------------------------------------------- */
+.site-hud { --ring: clamp(44px, 9vmin, 72px); }
+.timing-ring {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  display: none;
+  pointer-events: none;
+  will-change: transform;
+}
+.timing-ring.on { display: block; }
+.timing-ring i {
+  position: absolute;
+  left: calc(var(--ring) / -2);
+  top: calc(var(--ring) / -2);
+  width: var(--ring);
+  height: var(--ring);
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+.timing-ring .tr-target {
+  border: 3px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 0 2px rgba(16, 32, 58, 0.45), inset 0 0 0 2px rgba(16, 32, 58, 0.35);
+}
+.timing-ring .tr-shrink {
+  border: 3px solid #ffd21f;
+  box-shadow: 0 0 0 1.5px rgba(16, 32, 58, 0.5);
+  will-change: transform;
+}
+.timing-ring.hot .tr-target { border-color: #fff07a; box-shadow: 0 0 16px 4px rgba(255, 210, 31, 0.85); }
+.timing-ring.hot .tr-shrink { border-color: #ffffff; }
+
+.timing-ring.bonus .tr-target { border-color: #ff9d1f; box-shadow: 0 0 14px 3px rgba(255, 157, 31, 0.8); }
+.timing-ring.bonus .tr-shrink { border-color: #ffb347; }
+.timing-ring.bonus::after {
+  content: 'x3';
+  position: absolute;
+  /* Left of the ring: the PLACE button sits below-right of it on phones. */
+  right: calc(var(--ring) * 0.62);
+  top: 0;
+  transform: translateY(-50%);
+  font-weight: 700;
+  font-size: clamp(14px, 2.8vmin, 22px);
+  color: #ffb347;
+  text-shadow: 0 2px 0 #10203a, 0 0 2px #10203a, 0 0 2px #10203a;
+}
+
+/* Finale camera: letterbox bars slide in, every other HUD piece fades out. */
+.letterbox {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+  background: #000;
+  pointer-events: none;
+  transition: height 0.5s ease;
+  z-index: 2;
+  overflow: hidden;
+}
+.letterbox.top { top: 0; }
+.letterbox.bottom { bottom: 0; display: flex; align-items: center; justify-content: flex-end; }
+.site-hud.cine .letterbox { height: clamp(36px, 10vh, 90px); }
+.letterbox .skip {
+  margin-right: calc(var(--safe-r) + 18px);
+  font-weight: 700;
+  font-size: clamp(12px, 2.2vmin, 18px);
+  color: rgba(255, 255, 255, 0.75);
+  opacity: 0;
+  transition: opacity 0.4s 1s;
+}
+.site-hud.cine .letterbox .skip { opacity: 1; }
+.site-hud > *:not(.letterbox):not(.screen-flash) { transition: opacity 0.4s; }
+.site-hud.cine > *:not(.letterbox):not(.screen-flash) { opacity: 0 !important; pointer-events: none !important; }
+body.cinematic .hud:not(.site-hud),
+body.cinematic .touch-root { opacity: 0; pointer-events: none; transition: opacity 0.4s; }
+
+/* Shiny landing flash: an edge glow (gold / diamond) or a rainbow wash. */
+.screen-flash {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+}
+.screen-flash.on { animation: screen-flash 0.7s ease-out forwards; }
+.screen-flash.gold { background: radial-gradient(ellipse at center, transparent 45%, rgba(255, 196, 31, 0.55) 100%); }
+.screen-flash.diamond { background: radial-gradient(ellipse at center, rgba(255, 255, 255, 0.35) 0%, transparent 40%, rgba(127, 246, 255, 0.55) 100%); }
+.screen-flash.rainbow {
+  background: linear-gradient(120deg, #ff4d5e, #ff8a1f, #ffd23a, #38e06a, #2fc6ff, #b45cff, #ff4d5e);
+  mix-blend-mode: screen;
+}
+.screen-flash.rainbow.on { animation: screen-flash-rainbow 1.1s ease-out forwards; }
+@keyframes screen-flash {
+  0% { opacity: 0; }
+  12% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes screen-flash-rainbow {
+  0% { opacity: 0; }
+  10% { opacity: 0.6; }
+  100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .screen-flash.on, .screen-flash.rainbow.on { animation-duration: 0.4s; }
+  .screen-flash.rainbow { opacity: 0 !important; }
+}
+.grade-pop {
+  position: absolute;
+  width: 0;
+  height: 0;
+  display: none;
+  pointer-events: none;
+}
+.grade-pop.on { display: block; }
+.grade-pop .gp-txt {
+  position: absolute;
+  left: 0;
+  bottom: calc(var(--ring) * 0.75);
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-weight: 700;
+  font-size: clamp(18px, 4vmin, 34px);
+  animation: grade-pop 0.7s cubic-bezier(0.3, 1.6, 0.5, 1) forwards;
+}
+.grade-pop.perfect .gp-txt { color: #ffe066; font-size: clamp(22px, 5vmin, 42px); }
+.grade-pop.good .gp-txt { color: #8dff9a; }
+.grade-pop.ok .gp-txt { color: #ffffff; font-size: clamp(15px, 3vmin, 24px); }
+@keyframes grade-pop {
+  0% { transform: translateX(-50%) scale(0.4); opacity: 0; }
+  20% { transform: translateX(-50%) scale(1.15); opacity: 1; }
+  35% { transform: translateX(-50%) scale(1); }
+  75% { opacity: 1; }
+  100% { transform: translateX(-50%) translateY(-18px); opacity: 0; }
+}
+
+.combo-badge {
+  position: absolute;
+  left: 50%;
+  top: 63%;
+  transform: translate(-50%, -50%);
+  display: none;
+  align-items: baseline;
+  gap: 0.35em;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.combo-badge.on { display: flex; }
+.combo-badge .cb-num { font-weight: 700; font-size: clamp(26px, 5.6vmin, 50px); color: #ffe066; }
+.combo-badge .cb-lbl { font-weight: 700; font-size: clamp(14px, 2.6vmin, 22px); color: #ffffff; }
+.combo-badge .cb-mult { font-weight: 700; font-size: clamp(13px, 2.4vmin, 20px); color: #8dff9a; }
+.combo-badge .cb-mult:empty { display: none; }
+.combo-badge[data-level='2'] .cb-num { color: #ff8a1f; }
+.combo-badge[data-level='3'] .cb-num { color: #7fe8ff; }
+.combo-badge.bump { animation: combo-bump 0.3s cubic-bezier(0.3, 1.8, 0.5, 1); }
+@keyframes combo-bump {
+  0% { transform: translate(-50%, -50%) scale(1); }
+  40% { transform: translate(-50%, -50%) scale(1.25); }
+  100% { transform: translate(-50%, -50%) scale(1); }
+}
+.combo-badge.lost { animation: combo-lost 0.6s ease-in forwards; }
+.combo-badge.lost .cb-num { color: #ff6b6b; }
+@keyframes combo-lost {
+  0%, 30% { transform: translate(-50%, -50%) translateX(0); opacity: 1; }
+  10% { transform: translate(-50%, -50%) translateX(-8px); }
+  20% { transform: translate(-50%, -50%) translateX(8px); }
+  100% { transform: translate(-50%, -30%); opacity: 0; }
+}
+.end-panel {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--safe-b) + clamp(90px, 14vmin, 130px));
+  transform: translateX(-50%);
+  display: none;
+  gap: 12px;
+}
+.end-panel.on { display: flex; animation: grab-in 0.35s cubic-bezier(0.3, 1.6, 0.5, 1); }
+.end-panel { flex-wrap: wrap; justify-content: center; width: max-content; max-width: 94vw; }
+.end-panel .btn.red { background: linear-gradient(#ff8a7a, #e8432e) !important; box-shadow: 0 4px 0 #8f2213; }
+.end-panel .btn { font-size: clamp(16px, 2.6vmin, 22px); white-space: nowrap; }
+
+/* The hub's PLAY, crate and gift are hub-only (the hub HUD's other site-mode
+   rules are in hud.css). */
+.hud.at-site .hud-play,
+.hud.at-site .offer,
+.hud.at-site .gift-btn { display: none !important; }
+
+/* --- Phones and short screens ---------------------------------------------------------------- */
+/* Touch: the joystick owns the bottom-left corner, so the brick counter (and
+   the HUB button over it) sit above it. */
+.touch-ui .site-hud {
+  --carry-bottom: calc(var(--safe-b) + var(--pad) + clamp(112px, 30vmin, 160px));
+  --carry-font: clamp(26px, 6vmin, 44px);
+}
+@media (orientation: portrait) {
+  .site-panel { top: calc(var(--safe-t) + 58px); width: min(80vw, 340px); }
+  .touch-ui .site-panel { top: calc(var(--safe-t) + 58px); }
+  /* Phones upright: no room between the joystick and the jump cluster, so the
+     hotbar and the brick counter stack above them, GRAB sits over the cluster,
+     HUB sits left of the hotbar. */
+  .touch-ui .site-hud {
+    --above: calc(var(--safe-b) + var(--pad) + clamp(140px, 38vmin, 190px));
+    --carry-bottom: calc(var(--above) + clamp(66px, 11vmin, 96px));
+  }
+  .touch-ui .hotbar { bottom: var(--above); }
+  .touch-ui .carry { left: 50%; transform: translateX(-50%); }
+  .touch-ui .carry.bump { animation: none; }
+  .touch-ui .site-hud .hub-btn { bottom: calc(var(--above) + 6px); }
+  .touch-ui .grab-btn { bottom: calc(var(--above) + 80px); }
+  /* The stage banner drops into the clear band above the crosshair. */
+  .stage-banner { top: 41%; }
+}
+@media (max-height: 520px) {
+  /* Short screens: the hub's menu is a row along the top-right, so the panel
+     drops under it, compact; the brick counter sits centred above the hotbar. */
+  .site-hud,
+  .touch-ui .site-hud { --carry-font: 26px; --carry-bottom: calc(var(--safe-b) + 66px); }
+  .site-panel,
+  .touch-ui .site-panel { top: calc(var(--safe-t) + 66px); width: min(42vw, 330px); gap: 2px; }
+  /* The panel fills the top-right: the stage banner centres in the open area left of it. */
+  .stage-banner { left: calc((100vw - min(42vw, 330px)) / 2 - 8px); top: 32%; }
+  /* The action prompt sits under the crosshair here: the combo badge moves to the free lower left. */
+  .combo-badge { left: 25%; top: 70%; }
+  .next-title { font-size: 14px; }
+  .site-hud .next-bar { min-height: 30px; }
+  .next-bar .cico { width: 26px; height: 26px; }
+  .next-bar .ntrack { height: 20px; border-width: 2px; }
+  .next-bar .ntxt { font-size: 12px; }
+  .build-bar .label { font-size: 12px; margin-bottom: 0; }
+  .build-bar .track { height: 14px; border-width: 2px; }
+  .build-bar .brick { width: 28px; height: 28px; left: -20px; }
+  .build-bar .mico { width: 18px; height: 18px; border-radius: 6px; padding: 1px; }
+  .build-bar .marker:last-child .mico { width: 24px; height: 24px; }
+  .panel-foot { margin-top: 20px; }
+  .objective { font-size: 13px; }
+  .touch-ui .build-timer { font-size: 15px; }
+  .slot { width: 50px; height: 54px; }
+  .carry,
+  .touch-ui .carry { left: 50%; transform: translateX(-50%); }
+  .carry.bump { animation: none; }
+  .site-hud .hub-btn { bottom: calc(var(--safe-b) + var(--pad)); }
+  /* Touch: the left column holds the money and the joystick the corner, so HUB
+     goes right, under the panel and above the jump cluster. */
+  .touch-ui .site-hud .hub-btn { left: auto; right: calc(var(--safe-r) + var(--pad)); bottom: auto; top: calc(var(--panel-bottom, 190px) + 8px); }
+  .grab-btn { bottom: calc(var(--safe-b) + 104px); }
+  .touch-ui .grab-btn { bottom: calc(var(--safe-b) + var(--pad) + 150px); width: 80px; height: 80px; }
+  .end-panel { bottom: calc(var(--safe-b) + 108px); }
+}
+
+/* --- Placing bricks on the house ------------------------------------------------------ */
+.grab-btn.place { background: linear-gradient(#fff07a, #ffd23a 60%, #f0a91c) !important; box-shadow: 0 5px 0 #a86400, 0 10px 18px rgba(0, 0, 0, 0.3); color: #fff; }
+body:not(.touch-ui) .grab-btn.place { background: rgba(120, 90, 0, 0.55) !important; border-color: rgba(255, 220, 90, 0.8) !important; box-shadow: none; }
+.touch-ui .grab-btn.place .glbl { font-size: clamp(15px, 3.6vmin, 20px); }
+
+/* Cooldown on the selected tool slot after a placement. */
+.slot .cd {
+  position: absolute;
+  left: 50%;
+  top: 38%;
+  transform: translate(-50%, -50%);
+  font-weight: 700;
+  font-size: clamp(16px, 3vmin, 28px);
+  color: #fff;
+  pointer-events: none;
+}
+.slot.cooling .sico { opacity: 0.45; filter: grayscale(0.6); }

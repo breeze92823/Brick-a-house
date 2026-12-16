@@ -1,8 +1,9 @@
+import { Matrix4, Quaternion, Vector3 } from 'three'
 import { inputState } from './input.js'
 import { player } from './player.js'
 import { segmentClear } from './physics.js'
 import { isFirstPerson, onModeChanged, setMode } from './modes.js'
-import { CAMERA, PHYSICS } from './config.js'
+import { CAMERA, MODE_SWITCHING, PHYSICS } from './config.js'
 
 // One camera, two modes (modes.js). Character mode is a third-person chase cam
 // (ported from Clean Leaves for Loot): it owns its own yaw/pitch and orbits the
@@ -51,11 +52,87 @@ onModeChanged((mode) => {
     state.pitch = clamp(state.pitch * 0.5, -CAMERA.firstPersonPitch, CAMERA.firstPersonPitch) // + = looking down in both modes
   } else {
     state.pitch = CAMERA.startPitch
-    zoomTarget = zoomEased = CAMERA.minDistance + 2
+    // A wheel-out swap starts close; a world change starts at the resting boom.
+    zoomTarget = zoomEased = MODE_SWITCHING ? CAMERA.minDistance + 2 : CAMERA.distance
   }
 })
 
+// Impact feel: kick(shake, fov) adds trauma (a short decaying wobble) and a small
+// zoom-in punch. Respects prefers-reduced-motion.
+const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+let trauma = 0
+let fovKick = 0
+let shakeTime = 0
+export function kick(shake = 0.3, fov = 1) {
+  if (reduceMotion || !CAMERA.shake) return
+  trauma = Math.min(1, trauma + shake * CAMERA.shake)
+  fovKick = Math.min(4, fovKick + fov * CAMERA.shake)
+}
+function applyShake(camera) {
+  if (trauma <= 0) return
+  const a = trauma * CAMERA.shakeAngle
+  camera.rotateX(a * Math.sin(shakeTime * 47.3))
+  camera.rotateY(a * Math.sin(shakeTime * 39.1 + 1.3))
+  camera.rotateZ(a * 0.6 * Math.sin(shakeTime * 53.7 + 2.1))
+}
+
+// --- Cinematic -------------------------------------------------------------------
+// A short camera move that takes over from the rig: it blends in from wherever
+// the rig is, orbits `center` (radius, height above it, `spin` radians over
+// `duration` s), and blends back out, so it never cuts. skipCinematic() jumps
+// to the blend-out. The rig keeps updating underneath, so the hand-back is exact.
+let cine = null // { center, radius, height, duration, spin, t, a0, onEnd }
+const cinePos = new Vector3()
+const cineQ = new Quaternion()
+const cineM = new Matrix4()
+const UP = new Vector3(0, 1, 0)
+const smooth = (x) => {
+  const k = Math.min(1, Math.max(0, x))
+  return k * k * (3 - 2 * k)
+}
+const BLEND_IN = 0.9
+const BLEND_OUT = 0.8
+export function startCinematic({ center, radius, height, duration = 5, spin = Math.PI, onEnd = null }) {
+  cine = { center: center.clone(), radius, height, duration, spin, t: 0, a0: null, onEnd }
+}
+export function skipCinematic() {
+  if (cine && cine.t < cine.duration - BLEND_OUT) cine.t = cine.duration - BLEND_OUT
+}
+export const cinematicActive = () => !!cine
+// Drop a cinematic at once (leaving the world it belongs to); onEnd is not called.
+export function stopCinematic() {
+  cine = null
+}
+function applyCinematic(camera, dt) {
+  if (!cine) return
+  if (cine.a0 === null) cine.a0 = Math.atan2(camera.position.x - cine.center.x, camera.position.z - cine.center.z)
+  cine.t += dt
+  const { t, duration } = cine
+  if (t >= duration) {
+    const end = cine.onEnd
+    cine = null
+    end?.()
+    return
+  }
+  const u = t / duration
+  const a = cine.a0 + cine.spin * (u * u * (3 - 2 * u))
+  cinePos.set(cine.center.x + Math.sin(a) * cine.radius, cine.center.y + cine.height, cine.center.z + Math.cos(a) * cine.radius)
+  cineQ.setFromRotationMatrix(cineM.lookAt(cinePos, cine.center, UP)) // camera convention: looks down -Z
+  const w = smooth(t / BLEND_IN) * smooth((duration - t) / BLEND_OUT)
+  camera.position.lerp(cinePos, w)
+  camera.quaternion.slerp(cineQ, w)
+}
+
 export function update(camera, dt) {
+  updateRig(camera, dt)
+  applyCinematic(camera, dt)
+}
+
+function updateRig(camera, dt) {
+  shakeTime += dt
+  trauma = Math.max(0, trauma - CAMERA.shakeDecay * dt)
+  fovKick *= Math.exp(-CAMERA.fovKickEase * dt)
+  if (fovKick < 0.01) fovKick = 0
   state.yaw -= inputState.look.dx * CAMERA.lookSensitivity * sensitivity
   state.pitch += inputState.look.dy * CAMERA.lookSensitivity * sensitivity
   inputState.look.dx = 0
@@ -66,10 +143,10 @@ export function update(camera, dt) {
   // Wheel: zoom the boom, or cross between the two modes at its inner end.
   if (inputState.zoom !== 0) {
     if (fp) {
-      if (inputState.zoom > 0) setMode('character')
+      if (inputState.zoom > 0 && MODE_SWITCHING) setMode('character')
     } else {
       const next = zoomTarget + inputState.zoom * CAMERA.zoomStep
-      if (next < CAMERA.minDistance && inputState.zoom < 0) setMode('player')
+      if (next < CAMERA.minDistance && inputState.zoom < 0 && MODE_SWITCHING) setMode('player')
       else zoomTarget = clamp(next, CAMERA.minDistance, CAMERA.maxDistance)
     }
     inputState.zoom = 0
@@ -108,7 +185,7 @@ export function update(camera, dt) {
   const speed = Math.hypot(player.velocity.x, player.velocity.z)
   const targetRush = clamp((speed - PHYSICS.walkSpeed) / (PHYSICS.sprintSpeed - PHYSICS.walkSpeed), 0, 1)
   rush += (targetRush - rush) * (1 - Math.exp(-CAMERA.speedEase * dt))
-  const fov = CAMERA.fov + CAMERA.speedFov * rush
+  const fov = CAMERA.fov + CAMERA.speedFov * rush - fovKick
   if (Math.abs(camera.fov - fov) > 0.01) {
     camera.fov = fov
     camera.updateProjectionMatrix()
@@ -119,6 +196,7 @@ export function update(camera, dt) {
     const cp = Math.cos(state.pitch)
     camera.position.set(followed.x, eyeY, followed.z)
     camera.lookAt(followed.x - Math.sin(state.yaw) * cp, eyeY - Math.sin(state.pitch), followed.z - Math.cos(state.yaw) * cp)
+    applyShake(camera)
     return
   }
 
@@ -142,4 +220,5 @@ export function update(camera, dt) {
 
   camera.position.set(look.x + (px - look.x) * clearance, look.y + (py - look.y) * clearance, look.z + (pz - look.z) * clearance)
   camera.lookAt(look.x, look.y, look.z)
+  applyShake(camera)
 }

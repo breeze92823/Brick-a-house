@@ -1,8 +1,8 @@
 // Every tunable constant lives here; the rest of src/ holds no theme values.
 
 // --- Identity -------------------------------------------------------------
-export const GAME_SLUG = 'bowling-roll' // slug registered on bloxity.io
-export const GAME_TITLE = 'Bowling Roll'
+export const GAME_SLUG = 'brick-a-house' // slug registered on bloxity.io
+export const GAME_TITLE = 'Brick a House'
 
 // Forces the Bloxity SDK and avatar CDN to be treated as unavailable (see .env.example).
 export const DEV_MODE = import.meta.env.VITE_DEV_MODE === 'true'
@@ -22,14 +22,20 @@ export const BEACH = {
   fenceHeight: 3, // invisible wall around the sand so nobody walks into the sea
 }
 export const WATER = { level: -0.6, size: 1400, color: '#12a9e6', shallow: '#7ff0ff' }
-export const SPAWN = { x: 0, y: 0.05, z: 8 }
+export const SPAWN = { x: 0, y: 0.1, z: 2 } // the middle of the hub plaza
 export const SPAWN_FACING = Math.PI // yaw the character faces on spawn (PI = toward -Z)
 
 // --- Player modes (modes.js) -------------------------------------------------
 // 'character' = third-person chase cam with the avatar on screen.
 // 'player' = first-person, the camera is the player's eyes and the avatar is hidden.
+// Each world has a fixed view: the hub is third person (chase cam, avatar on
+// screen) and the build site is first person (gloved hands, viewmodel.js);
+// main.js switches on travel. Set MODE_SWITCHING to let players swap freely
+// (V / CAM / wheel past the inner end).
 export const MODES = ['character', 'player']
-export const START_MODE = 'character'
+export const WORLD_MODES = { hub: 'character', site: 'player' }
+export const START_MODE = WORLD_MODES.hub
+export const MODE_SWITCHING = false
 
 // --- Physics (physics.js, player.js) ------------------------------------------
 export const PHYSICS = {
@@ -165,6 +171,11 @@ export const CAMERA = {
   speedFov: 6, // degrees the FOV widens at sprint speed
   speedEase: 3, // 1/s the speed framing eases in and out
   clearEase: 6, // 1/s the boom eases back out once a wall stops blocking it
+  // Impact feel (camera.kick): a short shake + FOV punch, off under prefers-reduced-motion.
+  shake: 1, // overall strength (0 = off)
+  shakeAngle: 0.012, // radians of wobble at full trauma
+  shakeDecay: 4, // trauma lost per second
+  fovKickEase: 10, // 1/s the FOV punch springs back
 }
 
 // --- Bloxity (bloxity.js, avatar/) -------------------------------------------------
@@ -271,3 +282,343 @@ export function coerceSetting(key, raw) {
   const n = Number(value)
   return clamp(Number.isFinite(n) ? n : Number(spec.def), spec.min, spec.max)
 }
+
+// =============================================================================
+// --- The hub (src/hub/, src/hud/, src/audio.js, src/save.js) ----------------
+// =============================================================================
+// Positions are metres from the plaza centre (+X east, -Z north = toward the
+// build pads you face on spawn). Every structure turns to face the plaza.
+
+export const HUB = {
+  groundRadius: 64, // the dirt clearing
+  fenceRadius: 60, // invisible wall keeping players in the clearing
+  grassSize: 520, // the grass plane the forest stands on
+  forest: { count: 230, inner: 66, outer: 150, seed: 31 },
+  hills: { count: 26, inner: 165, outer: 230, seed: 77 },
+  clouds: { count: 18, height: [70, 120], radius: [140, 320], drift: 1.6 },
+  plaza: { inner: 7, hazard: 7.7, brick: 15.5, curb: 16.2, lamps: 8, lampRadius: 17.2 },
+  colors: {
+    dirt: '#9a7552',
+    dirtDark: '#7c5b3f',
+    grass: '#58b847',
+    concrete: '#d9d6cf',
+    curb: '#b9b6b0',
+    hazardA: '#ffd21f',
+    hazardB: '#1d2230',
+    brick: '#c9553b',
+    mortar: '#e9d8c4',
+    wood: '#b8763f',
+    woodDark: '#7a4a26',
+    chevron: '#38e06a',
+    padOpen: '#1fb8ff',
+    padLocked: '#ff3048',
+    padJoined: '#36f07a',
+  },
+}
+
+// Build pads (north). Standing on one joins it; a full or solo pad counts down,
+// then the build starts (the build mode itself is not in the game yet).
+export const BUILD_PADS = {
+  z: -31,
+  size: 7,
+  countdown: 8, // s once someone is on the pad
+  list: [
+    { id: 'cottage', name: 'THE COTTAGE', x: -19.5, max: 1, needWins: 0, roof: '#e2513b', wall: '#f4e3c3', sky: '#7fd0ff' },
+    { id: 'bungalow', name: 'THE BUNGALOW', x: -6.5, max: 2, needWins: 0, roof: '#3b7de2', wall: '#ffffff', sky: '#9fe2ff' },
+    { id: 'villa', name: 'THE VILLA', x: 6.5, max: 4, needWins: 5, roof: '#7a3be2', wall: '#ffe9c9', sky: '#ffcf8f' },
+    { id: 'penthouse', name: 'THE PENTHOUSE', x: 19.5, max: 4, needWins: 15, roof: '#232a3d', wall: '#bfe6ff', sky: '#c18fff' },
+  ],
+}
+
+// Stalls round the plaza. Walking onto the glowing mat in front opens its window.
+export const STALLS = [
+  { id: 'upgrades', title: 'UPGRADES', x: 31, z: -5, roof: '#2f7fff', sign: '#2f9bff', props: 'gears' },
+  { id: 'rewards', title: 'REWARDS', x: -21, z: 31, roof: '#e23b3b', sign: '#ff5a3c', props: 'gifts' },
+  { id: 'pets', title: 'PETS', x: -32, z: 15, roof: '#3fc24a', sign: '#5ad13c', props: 'eggs' },
+  { id: 'classes', title: 'CLASSES', x: -34, z: 0, roof: '#9b3fe2', sign: '#b35cff', props: 'hats' },
+]
+
+export const LANDMARKS = {
+  wheel: { x: 34, z: 10 },
+  garage: { x: 29, z: 27 },
+  leaderboards: { x: 31, z: -26 },
+  titleSign: { x: 10, z: 39 },
+  crane: { x: -2, z: 49, height: 30, jib: 24 },
+  news: { x: -6, z: 37 },
+  cashHour: { x: -31, z: -17 },
+}
+
+// --- Economy: everything is bought with Coins (earned) or Wins (won by building). ---
+// Premium currency is never used anywhere in the game (project rule).
+export const ECONOMY = {
+  startCoins: 500,
+  coinPickup: { count: 14, value: 15, respawn: 45, radius: [18, 54] }, // floating coins round the hub
+  cashHour: { multiplier: 2, minutes: 15 }, // the first 15 minutes of every hour pay double
+}
+
+export const DAILY_REWARDS = [250, 400, 600, 800, 1000, 1500, 3000] // day 7 also gives a Golden Egg
+export const DAILY = { cooldownHours: 20, streakResetHours: 48 }
+export const PLAYTIME_GIFTS = [ // minutes played this session -> coins
+  { minutes: 2, coins: 150 },
+  { minutes: 5, coins: 300 },
+  { minutes: 10, coins: 600 },
+  { minutes: 20, coins: 1200 },
+  { minutes: 30, coins: 2000 },
+]
+
+// Spin the wheel: one free spin per cooldown, more for Coins. `weight` = odds.
+export const WHEEL = {
+  freeEveryMinutes: 15,
+  spinPrice: 400,
+  spinSeconds: 4.6,
+  prizes: [
+    { label: '100', kind: 'coins', amount: 100, color: '#ff4d5e', weight: 22 },
+    { label: '+1 WIN', kind: 'wins', amount: 1, color: '#ffb020', weight: 8 },
+    { label: '250', kind: 'coins', amount: 250, color: '#ffe23d', weight: 20 },
+    { label: 'x2 CASH', kind: 'boost', minutes: 5, color: '#4cd964', weight: 12 },
+    { label: '500', kind: 'coins', amount: 500, color: '#2fc6ff', weight: 16 },
+    { label: 'EGG', kind: 'egg', egg: 'brick', color: '#5b7cff', weight: 10 },
+    { label: '1000', kind: 'coins', amount: 1000, color: '#b45cff', weight: 9 },
+    { label: '5000', kind: 'coins', amount: 5000, color: '#ff5fc0', weight: 3 },
+  ],
+}
+
+// Pets: hatched from eggs at the Pets stall, follow you and add to every coin reward.
+export const PETS = {
+  puppy: { name: 'Puppy', rarity: 'Common', bonus: 0.05, body: '#b5774a', accent: '#7a4a2a', shape: 'dog' },
+  kitty: { name: 'Kitty', rarity: 'Common', bonus: 0.05, body: '#a9b0bc', accent: '#ffffff', shape: 'cat' },
+  fox: { name: 'Fox', rarity: 'Uncommon', bonus: 0.1, body: '#f07a2a', accent: '#ffffff', shape: 'fox' },
+  bunny: { name: 'Bunny', rarity: 'Uncommon', bonus: 0.1, body: '#f4f1ec', accent: '#ffb3c6', shape: 'bunny' },
+  panda: { name: 'Panda', rarity: 'Rare', bonus: 0.2, body: '#f7f7f7', accent: '#1c1c22', shape: 'bear' },
+  robopup: { name: 'Robo Pup', rarity: 'Epic', bonus: 0.35, body: '#6f86a8', accent: '#3cf0ff', shape: 'robot' },
+  goldpup: { name: 'Golden Pup', rarity: 'Legendary', bonus: 0.6, body: '#ffc93c', accent: '#fff3b0', shape: 'dog' },
+}
+export const RARITY_COLORS = { Common: '#c9d3e0', Uncommon: '#5ee07a', Rare: '#3fb2ff', Epic: '#c45cff', Legendary: '#ffc21f' }
+export const EGGS = {
+  brick: { name: 'Brick Egg', price: 750, color: '#d9603f', spots: '#ffd9b0', odds: { puppy: 40, kitty: 35, fox: 15, bunny: 10 } },
+  golden: { name: 'Golden Egg', price: 4000, color: '#ffc93c', spots: '#fff7d6', odds: { fox: 30, bunny: 28, panda: 26, robopup: 13, goldpup: 3 } },
+}
+
+// Trowels: titles shown over your head (Coins only).
+export const TROWELS = [
+  { id: 'bronze', name: 'BRONZE TROWEL', price: 1500, color: '#e08a4a' },
+  { id: 'silver', name: 'SILVER TROWEL', price: 6000, color: '#dfe6f0' },
+  { id: 'gold', name: 'GOLD TROWEL', price: 25000, color: '#ffd23a' },
+  { id: 'diamond', name: 'DIAMOND TROWEL', price: 90000, color: '#6fe8ff' },
+]
+
+// Boosts sold in the shop (Coins).
+export const BOOSTS = [
+  { id: 'cash2', name: 'x2 Cash', minutes: 10, price: 1800, desc: 'Double coins for 10 minutes' },
+  { id: 'cash2long', name: 'x2 Cash (long)', minutes: 30, price: 4800, desc: 'Double coins for 30 minutes' },
+]
+
+// The limited-time crate on the left of the HUD (Coins; it refreshes every `cycleMinutes`).
+export const OFFER = { name: 'Builder Crate', price: 3500, cycleMinutes: 20, coins: 1500, egg: 'golden', boostMinutes: 10 }
+
+// Permanent upgrades (Coins). Each level costs base * growth^level.
+export const UPGRADES = [
+  { id: 'speed', name: 'Walk Speed', icon: 'boot', max: 5, base: 600, growth: 1.9, step: 0.7, desc: '+0.7 m/s walk and run speed' },
+  { id: 'jump', name: 'Jump Power', icon: 'spring', max: 5, base: 500, growth: 1.9, step: 0.6, desc: '+0.6 m/s jump' },
+  { id: 'luck', name: 'Coin Bonus', icon: 'coin', max: 5, base: 900, growth: 2.0, step: 0.1, desc: '+10% coins from everything' },
+  { id: 'bricks', name: 'Brick Carry', icon: 'brick', max: 5, base: 800, growth: 2.0, step: 2, desc: '+2 bricks carried per trip' },
+]
+
+// Machines (garage): build faster once build mode lands. Coins only.
+export const MACHINES = [
+  { id: 'wheelbarrow', name: 'Wheelbarrow', price: 0, speed: 1, color: '#2f7fff' },
+  { id: 'buggy', name: 'Brick Buggy', price: 2500, speed: 1.3, color: '#4cd964' },
+  { id: 'loader', name: 'Mini Loader', price: 9000, speed: 1.7, color: '#ff8a1f' },
+  { id: 'dumptruck', name: 'Dump Truck', price: 24000, speed: 2.4, color: '#ffd21f' },
+]
+
+// Classes (Wins only): perks for build mode.
+export const CLASSES = [
+  // build = laying speed multiplier at a build site, coins = multiplier on build coins.
+  { id: 'bricklayer', name: 'Bricklayer', wins: 0, perk: 'The classic. Steady hands, no frills.', color: '#e2513b', build: 1, coins: 1 },
+  { id: 'architect', name: 'Architect', wins: 8, perk: '+15% build speed on walls.', color: '#3b7de2', build: 1.15, coins: 1 },
+  { id: 'foreman', name: 'Foreman', wins: 20, perk: '+25% coins from every build.', color: '#ffb020', build: 1, coins: 1.25 },
+  { id: 'master', name: 'Master Builder', wins: 50, perk: '+40% build speed and +25% coins.', color: '#b45cff', build: 1.4, coins: 1.25 },
+]
+
+// Codes typed in the News window.
+export const CODES = {
+  WELCOME: { coins: 500 },
+  BRICKS: { spins: 1 },
+  EGG: { egg: 'brick' },
+}
+
+export const NEWS = {
+  title: 'UPDATE 1.0',
+  lines: [
+    'The Hub is open! Explore, spin the wheel and hatch pets.',
+    'BUILD SITES ARE OPEN! Step on a pad, haul bricks, raise a house.',
+    'New: the Tool Shop at every build site (coins only).',
+    'Cash Hour: the first 15 minutes of every hour pay x2 coins.',
+    'Codes: WELCOME, BRICKS, EGG',
+  ],
+}
+
+// Audio (audio.js): everything is synthesised, no files.
+export const AUDIO = {
+  master: 0.8,
+  music: 0.34,
+  sfx: 0.75,
+  ambience: 0.35,
+  bpm: 108,
+  hearing: 14, // m: world sounds are full volume inside this, then fade
+}
+
+// =============================================================================
+// --- The build site (src/site/, src/hud/site-hud.js) -------------------------
+// =============================================================================
+// Where a build pad sends you. It shares the scene origin with the hub: switching
+// worlds hides one root and disables its colliders. Positions are metres from the
+// yard centre; the exit tunnel is south (+Z), you arrive facing north (-Z).
+export const SITE = {
+  spawn: { x: 0, y: 0.1, z: 31 },
+  spawnFacing: Math.PI,
+  yard: 46, // half-size of the walled yard (inner cliff face)
+  cliff: { tiers: 3, height: [7, 11], seed: 21 },
+  forest: { count: 150, seed: 44 },
+  mountains: { count: 22, seed: 9 },
+  // A stepped pyramid of stacked bricks on a yellow pallet base. `side` = bottom
+  // course width (a multiple of 0.6), each course steps in 0.3 m a side. You aim
+  // at a brick (within `reachRay` m of your eyes) and click/tap to pull it out.
+  pile: { x: -12, z: 2, side: 6.6, reach: 3.4, reachRay: 7.5 },
+  crane: { x: -23, z: -9, height: 24, jib: 24, load: 120, minLoad: 25, tumble: 7, kickRange: 30 }, // a delivery runs once minLoad bricks are missing; tumble = bricks knocked off the heap by a drop; the camera kicks within kickRange m
+  house: { x: 13, z: -5, margin: 3.2 }, // plot centre; you lay bricks anywhere within margin of the slab
+  shop: { x: -6, z: -31 },
+  mixer: { x: 26, z: 18 },
+  exit: { x: 0, z: 43.5, r: 2.6, hold: 1.4 }, // stand in the tunnel mouth this long to leave
+  baseCarry: 5,
+  grabInterval: 0.22, // s between grabs while holding GRAB (Hand)
+  layInterval: 0.34, // s per carried brick laid (Hand, before speed multipliers)
+  // Laying: click / tap the glowing yellow slot on the house to place the brick
+  // you carry there (within `reach` m of your eyes; standing in the zone, E or the
+  // PLACE button also fill it). Holding to keep placing is a one-off unlock
+  // bought with Coins (never premium currency).
+  place: { reach: 12, holdPrice: 10 }, // cooldown between placements = layInterval / lay speed
+  flight: 0.42, // s a piece takes from your stack to the wall
+  trialSeconds: 90,
+  milestones: [0.25, 0.5, 0.75],
+  stageBonus: 2, // Coins for each finished build stage (wall course, gables, roof third) = this x coinsPerBrick
+  // Toss Mode (a one-off unlock, Coins only): T / right-click / the TOSS button
+  // throws your top brick. Aimed within `assist` rad of the slot (and `range`
+  // m) it lobs onto it (flight time = time.base + time.perM x distance);
+  // otherwise it flies straight out. Within `magnet` m of the slot it snaps in
+  // and is laid; a miss bounces, then pops back into your stack. Throws from
+  // `shots[i][0]` m or more pay x`shots[i][1]` Coins.
+  toss: {
+    price: 250,
+    interval: 0.3,
+    speed: 16,
+    gravity: 16,
+    assist: 0.26,
+    range: 30,
+    magnet: 2.2,
+    time: { base: 0.45, perM: 0.045 },
+    shots: [[9, 1.5, 'LONG SHOT!'], [16, 2, 'MEGA SHOT!']],
+  },
+  // Golden bonus slot: in `chance` of the build stages one brick's slot glows
+  // orange-gold; laying a brick there pays x`mult` Coins (stacks with shiny
+  // bricks and the combo).
+  bonusSlot: { chance: 0.6, mult: 3, color: '#ff9d1f', hover: '#ffc56b' },
+  // A shiny brick landing: world slow motion [seconds, time scale] per kind (gold, diamond, rainbow).
+  shinySlowmo: [null, [0.5, 0.3], [0.55, 0.25], [0.9, 0.18]],
+  // House complete: slow motion on the last brick, then the camera circles the
+  // house (letterboxed, any key / tap skips) while the windows light up, flowers
+  // grow round the slab and the fireworks go off; the reward pops after it.
+  // Wrecking ball (SMASH IT! on the end panel): the ball drops in beside the
+  // finished house and swings through it; every piece becomes a loose brick
+  // (Rapier bodies for the nearest maxBodies, a cheap fall for the rest).
+  // Pieces within blast.radius m fly along the swing; the rest crumble in a
+  // wave (crumble.delay + perM x distance). REBUILD then pays rebuildBonus x
+  // Coins on every brick of that build (Coins only).
+  wreck: {
+    maxBodies: { desktop: 160, touch: 70 },
+    rest: 0.35, // s a brick must lie still before it turns into a fixed body (still holds others up, costs ~nothing)
+    settle: 3.5, // s after the blow: every body is removed and the bricks stay where they lie (bounds the physics cost)
+    ball: { radius: 1.15, pivotAbove: 9, startAngle: 1.2, gravity: 15, drop: 0.9, swingTime: 4.2, keep: 0.45 },
+    blast: { radius: 3.8, speed: 13, lift: 4 },
+    crumble: { delay: 0.3, perM: 0.06, speed: 2.4, out: 4.5 }, // out: m/s outward from the middle, scaled by height (walls topple outward)
+    orbit: { duration: 5.5, spin: 0.55 },
+    rebuildBonus: 1.25,
+  },
+  finale: { slowmo: [1, 0.2], orbit: { duration: 5.5, spin: 1.35 * Math.PI }, fireworks: 7 },
+  // Timing ring: while you can lay, a ring shrinks onto the slot and restarts
+  // after every placement. Press as it meets the slot: |phase - 1| <= perfect
+  // = PERFECT (combo +1, x perfectMult Coins), <= good = GOOD (combo kept),
+  // else OK (the brick is still laid at the base price; the combo resets).
+  // Hold-to-Place repeats are not graded and quietly end the combo.
+  // period (s) = cooldown x perCooldown, clamped to [min, max].
+  timing: {
+    period: { min: 0.5, max: 0.85, perCooldown: 1.8 },
+    perfect: 0.09,
+    good: 0.22,
+    perfectMult: 1.25,
+    // [combo, Coins multiplier, flight trail: 1 sparkle, 2 fire, 3 blue-hot]
+    combo: [[3, 1.25, 1], [6, 1.5, 2], [10, 2, 3]],
+  },
+  // Shiny bricks, set at random into the pile (re-rolled every visit and when the
+  // crane puts a brick back). Each pays `mult` x the house's coinsPerBrick when
+  // laid, and keeps its look in your hands and in the wall. Rarer = richer; the
+  // average brick pays about x1.7 (0.915 + 0.06*5 + 0.02*15 + 0.005*40).
+  special: {
+    gold: { name: 'GOLD', chance: 0.06, mult: 5, color: '#f2bc00', text: '#ffe066', glint: '#fff1a0' },
+    diamond: { name: 'DIAMOND', chance: 0.02, mult: 15, color: '#1ec8f0', text: '#7ff6ff', glint: '#b8fbff' },
+    rainbow: { name: 'RAINBOW', chance: 0.005, mult: 40, color: '#c04dff', text: '#ff8cff', glint: '#ffd6ff' }, // colour = its sparkles; the brick itself cycles the hues
+  },
+  colors: {
+    pile: ['#c9553b', '#b84a33', '#d8664a', '#a94430', '#c05a3c'],
+    stone: ['#6f7f9e', '#64738f', '#7a89a6', '#5d6a85', '#8594ad'],
+    cap: ['#4fae48', '#5cbc52', '#46a142'],
+    asphalt: '#4a4d55',
+    concrete: '#c9c6bf',
+    slab: ['#d2d2d0', '#c6c6c3', '#b4b4b0'], // house foundation: base, mottle, edge line
+    ghost: '#fff2a0', // the course still to lay
+    slot: '#ffd21f', // the pieces your next brick fills
+    slotHover: '#fff07a',
+    guide: '#ffd21f',
+    zone: '#b6ff3a',
+  },
+}
+
+// One plan per build pad (ids match BUILD_PADS). The house goes up on a raised
+// concrete slab in chunky toy blocks (0.5 m courses, 0.5 m thick walls, random
+// 1-3 m lengths). w x d = outer wall footprint (m), rows = wall courses,
+// needed = bricks you must carry to finish. blocks = [colour, weight, style]
+// (style 'brick' paints a red-brick pattern on the block). seed fixes the layout.
+// Coins are "earned" (multipliers apply), Wins are given on completion.
+export const SITE_HOUSES = {
+  cottage: {
+    w: 10, d: 8.5, rows: 6, needed: 50, seed: 11,
+    blocks: [['#f7c51e', 4], ['#3ccfe8', 3], ['#b9432e', 3, 'brick'], ['#c41fd3', 1], ['#e4e4e0', 1], ['#f2902a', 1]],
+    roof: '#e2513b', trim: '#ffffff', door: '#3b7de2', coinsPerBrick: 8, milestoneCoins: 120, coins: 500, wins: 1,
+  },
+  bungalow: {
+    w: 12, d: 9.5, rows: 6, needed: 75, seed: 23,
+    blocks: [['#3ccfe8', 3], ['#2f86e8', 2], ['#f1f1ec', 2], ['#f7c51e', 2], ['#d39a5c', 2, 'brick'], ['#2fd6b8', 1]],
+    roof: '#2f6fe0', trim: '#ffffff', door: '#e2513b', coinsPerBrick: 10, milestoneCoins: 220, coins: 900, wins: 2,
+  },
+  villa: {
+    w: 13, d: 10.5, rows: 8, needed: 110, seed: 37,
+    blocks: [['#f1efe9', 4], ['#f7c51e', 2], ['#ff7ab8', 2], ['#c41fd3', 1], ['#d8c8ae', 2, 'brick'], ['#3ccfe8', 1]],
+    roof: '#7a3be2', trim: '#ffd23a', door: '#7a3be2', coinsPerBrick: 13, milestoneCoins: 400, coins: 1600, wins: 3,
+  },
+  penthouse: {
+    w: 14, d: 11.5, rows: 10, needed: 160, seed: 53,
+    blocks: [['#3a4256', 3, 'brick'], ['#2fd6c6', 2], ['#5ff0ff', 1], ['#c41fd3', 2], ['#f7c51e', 1], ['#e8432e', 1]],
+    roof: '#232a3d', trim: '#5ff0ff', door: '#ffd23a', coinsPerBrick: 17, milestoneCoins: 700, coins: 2800, wins: 5,
+  },
+}
+
+// Tools (Tool Shop at the site, Coins only). carry = extra bricks per trip,
+// grab = bricks per grab, lay = laying speed multiplier.
+export const TOOLS = [
+  { id: 'hand', name: 'Hand', price: 0, carry: 0, grab: 1, lay: 1, color: '#ffd23a', desc: 'Your trusty hands.' },
+  { id: 'bucket', name: 'Mason Bucket', price: 1200, carry: 10, grab: 1, lay: 1.2, color: '#2f9bff', desc: '+10 carry, a bit faster laying' },
+  { id: 'trowel', name: 'Steel Trowel', price: 3500, carry: 6, grab: 2, lay: 2, color: '#c9d3e0', desc: 'Grab 2 at once, x2 laying' },
+  { id: 'drill', name: 'Power Drill', price: 9000, carry: 15, grab: 3, lay: 2.6, color: '#38e06a', desc: '+15 carry, grab 3, x2.6 laying' },
+  { id: 'golden', name: 'Golden Multi-Tool', price: 32000, carry: 30, grab: 5, lay: 4, color: '#ffc21f', desc: '+30 carry, grab 5, x4 laying' },
+]

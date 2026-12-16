@@ -1,15 +1,24 @@
-import { ACESFilmicToneMapping, Clock, Group, PCFSoftShadowMap, PerspectiveCamera, Scene, SRGBColorSpace, WebGLRenderer } from 'three'
-import { CAMERA, graphicsPreset, RENDER } from './config.js'
+import { ACESFilmicToneMapping, Clock, Group, PCFSoftShadowMap, PerspectiveCamera, Scene, SRGBColorSpace, Vector3, WebGLRenderer } from 'three'
+import { CAMERA, graphicsPreset, MODE_SWITCHING, PHYSICS, RENDER, SITE, SPAWN, SPAWN_FACING, WORLD_MODES } from './config.js'
 import * as bloxity from './bloxity.js'
-import { install as installInput, onKey } from './input.js'
+import { inputState, install as installInput, onKey } from './input.js'
 import { installTouch } from './touch.js'
-import { createPlayerBody, interpolate as interpolatePlayer, player, resetPlayer, respawn } from './player.js'
-import { setCameraSensitivity, syncYawToPlayer, update as updateCamera } from './camera.js'
-import { onModeChanged, toggleMode } from './modes.js'
-import { bodyCount, initPhysics, stepPhysics } from './physics.js'
+import { createPlayerBody, interpolate as interpolatePlayer, player, resetPlayer, respawn, setSpawn } from './player.js'
+import { cinematicActive, getYaw, setCameraSensitivity, skipCinematic, syncYawToPlayer, update as updateCamera } from './camera.js'
+import { isFirstPerson, onModeChanged, setMode, toggleMode } from './modes.js'
+import { bodyCount, collectColliders, initPhysics, setCollidersEnabled, stepPhysics } from './physics.js'
 import { createLighting } from './lighting.js'
-import { buildGround, createWorld, landColliders } from './world.js'
+import { createHub } from './hub/index.js'
+import { createHud } from './hud/hud.js'
+import { createSiteHud } from './hud/site-hud.js'
+import { createFx } from './hub/fx.js'
+import { createSite } from './site/index.js'
+import { createPlayerFx } from './playerfx.js'
+import { createHands } from './viewmodel.js'
+import { installUnlock, setNight, sfx } from './audio.js'
+import { flush, profile, upgradeValue } from './save.js'
 import { createPostFx } from './postfx.js'
+import { stepTimeScale, worldScale } from './timescale.js'
 import { setNeonBloom } from './propkit.js'
 import { buildDefaultCharacter, loadBaseCharacter } from './avatar/character.js'
 import { applyProportions, attachEquippedAccessories } from './avatar/loader.js'
@@ -52,6 +61,7 @@ installInput(() => bloxity.showMenu(), renderer.domElement) // Esc opens the por
 
 const scene = new Scene()
 const camera = new PerspectiveCamera(CAMERA.fov, 1, CAMERA.near, CAMERA.far)
+scene.add(camera) // first person: the carried bricks ride on the camera
 postfx = createPostFx(renderer, scene, camera)
 postfx.configure(preset)
 
@@ -71,11 +81,154 @@ bloxity.loadingStep('Starting physics')
 await initPhysics()
 
 lighting = createLighting(scene, renderer, preset)
-const world = createWorld(scene) // the sea and clouds
-buildGround(scene)
-landColliders()
 createPlayerBody()
 syncYawToPlayer()
+installUnlock() // audio starts on the first tap / key
+
+// --- Hub + build site + HUD ------------------------------------------------------
+// The HUD is made first (the hub reports pickups to it); its callbacks reach the hub lazily.
+// Two worlds share the origin: the hub and the build site. Each has its own root
+// (hidden while you are in the other) and its own fixed colliders (switched off).
+const BASE = { walk: PHYSICS.walkSpeed, sprint: PHYSICS.sprintSpeed, jump: PHYSICS.jumpSpeed }
+const projected = new Vector3()
+let hub = null
+let site = null
+let hubColliders = []
+const fx = createFx(scene, preset) // particle pools + ambient life, shared by both worlds
+const playerFx = createPlayerFx(fx)
+const hands = createHands(camera) // first-person gloves
+
+function teleport(x, y, z, facing = player.facing) {
+  resetPlayer({ x, y, z }, facing)
+  syncYawToPlayer()
+}
+
+const ui = createHud({
+  // PLAY: whoosh onto the first build pad you may join.
+  play() {
+    const pad = hub?.pads.firstOpen()
+    if (!pad) return
+    const p = player.renderPosition
+    hub.fx.burst('sparkle', p.x, 1.2, p.z, { count: 24, color: '#7fd8ff' })
+    teleport(pad.x, 0.4, pad.z + 1.5, Math.PI)
+    hub.fx.burst('rise', pad.x, 0.3, pad.z + 1.5, { count: 30, power: 1.2, color: '#7fd8ff' })
+    sfx.whoosh()
+  },
+  spinWheel: (i, done) => hub.wheel.spinTo(i, done),
+  wheelBusy: () => !!hub?.wheel.spinning,
+  project,
+  celebrate(big = false) {
+    const p = player.renderPosition
+    hub?.fx.burst('confetti', p.x, 2.2, p.z, { count: big ? 80 : 45 })
+    hub?.fx.burst('sparkle', p.x, 1.4, p.z, { count: 20 })
+    sfx.pop()
+  },
+  // Upgrades change the player's movement; wins can unlock build pads.
+  profileChanged(what) {
+    const speed = upgradeValue('speed')
+    PHYSICS.walkSpeed = BASE.walk + speed
+    PHYSICS.sprintSpeed = BASE.sprint + speed * 1.4
+    PHYSICS.jumpSpeed = BASE.jump + upgradeValue('jump')
+    if (!what || what.type === 'wins') hub?.pads.refreshLocks()
+    if (!what || what.type === 'tool') site?.refresh()
+  },
+})
+
+// World point -> screen pixels (null when behind the camera, unless `full`, which
+// always answers with { x, y, inFront }).
+const projOut = { x: 0, y: 0, inFront: true }
+function project(x, y, z, full = false) {
+  projected.set(x, y, z).applyMatrix4(camera.matrixWorldInverse)
+  const inFront = projected.z < 0
+  projected.applyMatrix4(camera.projectionMatrix)
+  if (!inFront && !full) return null
+  const sx = (projected.x * 0.5 + 0.5) * window.innerWidth
+  const sy = (-projected.y * 0.5 + 0.5) * window.innerHeight
+  if (!full) return { x: sx, y: sy }
+  projOut.x = sx
+  projOut.y = sy
+  projOut.inFront = inFront
+  return projOut
+}
+
+const playerName = () => {
+  const n = bloxity.displayName()
+  return n === 'Offline' ? 'You' : n
+}
+const hubRoot = new Group()
+scene.add(hubRoot)
+// Plaza lamps (desktop) live in the hub root so they switch off with it.
+const hubLighting = {
+  ...lighting,
+  addLamp(x, y, z, bulb) {
+    const light = lighting.addLamp(x, y, z, bulb)
+    hubRoot.add(light)
+    return light
+  },
+}
+;({ result: hub, colliders: hubColliders } = collectColliders(() => createHub({ scene: hubRoot, worldScene: scene, fx, lighting: hubLighting, playerName, ui })))
+
+const siteHud = createSiteHud({
+  onHub: () => leaveSite(),
+  onAgain: () => site.again(),
+  onSmash: () => site.smash(),
+  onSlot: (i) => site?.selectSlot(i),
+  onNext: (kind) => (kind === 'hold' ? site?.buyHold() : kind === 'toss' ? site?.buyToss() : ui.open('tools')),
+})
+site = createSite({ scene, camera, canvas: renderer.domElement, fx, ui, hud: siteHud, project, hands })
+setCollidersEnabled(site.colliders, false)
+site.onLeave(() => leaveSite())
+
+let travelling = false
+function goToSite(house) {
+  if (travelling) return
+  travelling = true
+  ui.setPlayVisible(false)
+  ui.transition({
+    title: `Heading to ${house.name}...`,
+    sub: 'Grab bricks from the pile and build the house!',
+    mid() {
+      hubRoot.visible = false
+      setCollidersEnabled(hubColliders, false)
+      setCollidersEnabled(site.colliders, true)
+      site.enter(house.id)
+      ui.setSiteMode(true)
+      setSpawn(SITE.spawn, SITE.spawnFacing)
+      setMode(WORLD_MODES.site)
+      respawn()
+      playerFx.reset(player.renderPosition)
+    },
+    done() {
+      travelling = false
+      sfx.whoosh()
+      fx.burst('rise', SITE.spawn.x, 0.3, SITE.spawn.z, { count: 30, power: 1.2, color: '#ffd23a' })
+    },
+  })
+}
+function leaveSite() {
+  if (travelling || !site.active) return
+  travelling = true
+  ui.transition({
+    title: 'Back to the hub...',
+    mid() {
+      site.exit()
+      setCollidersEnabled(site.colliders, false)
+      setCollidersEnabled(hubColliders, true)
+      hubRoot.visible = true
+      ui.setSiteMode(false)
+      ui.setPlayVisible(true)
+      setSpawn(SPAWN, SPAWN_FACING)
+      setMode(WORLD_MODES.hub)
+      respawn()
+      playerFx.reset(player.renderPosition)
+    },
+    done() {
+      travelling = false
+      sfx.whoosh()
+    },
+  })
+}
+hub.pads.onStart((house) => goToSite(house))
 
 // --- Player avatar ----------------------------------------------------------
 // The Bloxity base rig (player.glb; procedural fallback if it fails), dressed
@@ -130,21 +283,42 @@ bloxity.onRespawnRequest(respawn)
 onModeChanged((mode) => {
   playerGroup.visible = mode !== 'player' // first person: you are the camera
 })
-onKey('KeyV', toggleMode)
+if (MODE_SWITCHING) onKey('KeyV', toggleMode)
 onKey('KeyN', () => lighting.toggleDayNight())
 onKey('KeyR', respawn)
-installTouch({ mode: toggleMode, day: () => lighting.toggleDayNight(), respawn })
+installTouch({ mode: MODE_SWITCHING ? toggleMode : null, day: () => lighting.toggleDayNight(), respawn })
+
+// Any key, click or tap skips a cinematic (to its blend back).
+for (const type of ['keydown', 'pointerdown']) {
+  window.addEventListener(type, () => {
+    if (cinematicActive()) skipCinematic()
+  })
+}
 
 // --- Loop -------------------------------------------------------------------
+const perf = { physics: 0 } // eased ms per frame spent stepping physics (dev readout)
 const clock = new Clock()
 let shownLoading = true
 let readySince = 0
+let lastNight = 0
+let saveTimer = 0
 
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1) // clamp huge frames (tab switch, breakpoint)
   const elapsed = clock.elapsedTime
+  stepTimeScale(dt)
+  const wdt = dt * worldScale() // world time: slowed for big moments (timescale.js)
 
+  // A cinematic (the house finale) owns the view: the player stands still.
+  const cine = cinematicActive()
+  if (cine) {
+    inputState.move.x = inputState.move.z = 0
+    inputState.look.dx = inputState.look.dy = 0
+    inputState.jump = false
+  }
+  const physT0 = performance.now()
   stepPhysics(dt) // runs the player controller + world at the fixed rate, interpolates bodies
+  perf.physics = perf.physics * 0.9 + (performance.now() - physT0) * 0.1 // dev readout (__game.perf)
   interpolatePlayer()
 
   const p = player.renderPosition
@@ -158,9 +332,29 @@ renderer.setAnimationLoop(() => {
   })
 
   updateCamera(camera, dt)
-  world.update(dt, elapsed)
+  hands.update(dt, player, getYaw(), site.carrying, isFirstPerson() && !cine)
+  const night = lighting.nightLevel()
+  if (Math.abs(night - lastNight) > 0.02 || (night !== lastNight && (night === 0 || night === 1))) {
+    lastNight = night
+    setNight(night)
+  }
+  if (site.active) {
+    site.update(wdt, elapsed, player, isFirstPerson())
+    hub.companions.update(dt, elapsed, player)
+  } else hub.update(dt, elapsed, player)
+  fx.update(wdt, elapsed, night)
+  playerFx.update(dt, player)
+  ui.update(dt)
   lighting.update(dt, playerGroup.position)
   postfx.render()
+
+  // Playtime counts while the tab is visible; saved every 15 s.
+  profile.playtime += dt
+  saveTimer += dt
+  if (saveTimer > 15) {
+    saveTimer = 0
+    flush()
+  }
 
   // Loading ends once the scene has drawn and the avatar has had its chance (max ~5 s).
   if (shownLoading) {
@@ -176,9 +370,5 @@ window.addEventListener('beforeunload', bloxity.teardown)
 
 // Dev-only console hook, e.g. __game.teleport(-24, 0, 6, Math.PI / 2)
 if (import.meta.env.DEV) {
-  const teleport = (x, y, z, facing = player.facing) => {
-    resetPlayer({ x, y, z }, facing)
-    syncYawToPlayer()
-  }
-  window.__game = { player, scene, renderer, camera, postfx, bodies: bodyCount, toggleMode, teleport }
+  window.__game = { player, scene, renderer, camera, postfx, perf, bodies: bodyCount, toggleMode, teleport, profile, ui, hub, site, goToSite: (id = 'cottage') => goToSite(hub.pads.pads.find((p) => p.house.id === id)?.house ?? hub.pads.pads[0].house), leaveSite }
 }

@@ -93,10 +93,34 @@ export function addDynamic(mesh, shape, { density = 1, friction = 0.6, restituti
 }
 
 // Fixed collider at a world transform (no body needed for static geometry).
+// While collectColliders runs, every fixed collider made is also recorded.
+let bucket = null
 export function addFixed(shape, position, rotation = null, { friction = 0.8, restitution = 0 } = {}) {
   shape.setTranslation(position.x, position.y, position.z).setFriction(friction).setRestitution(restitution)
   if (rotation) shape.setRotation({ x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w })
-  return world.createCollider(shape)
+  const c = world.createCollider(shape)
+  bucket?.push(c)
+  return c
+}
+
+// Runs fn and returns { result, colliders }: every fixed collider fn created.
+// The hub and the build site share the origin; each world's set is switched
+// off while the player is in the other one.
+export function collectColliders(fn) {
+  const prev = bucket
+  bucket = []
+  try {
+    const result = fn()
+    return { result, colliders: bucket }
+  } finally {
+    bucket = prev
+  }
+}
+export function setCollidersEnabled(list, on) {
+  for (const c of list) c.setEnabled(on)
+}
+export function removeCollider(c) {
+  if (c && world) world.removeCollider(c, true)
 }
 
 // Fixed box matching a BoxGeometry mesh (uses the mesh's world position/rotation and geometry size).

@@ -30,6 +30,8 @@ export function requestLock() {
   if (r instanceof Promise) r.catch(() => {})
 }
 
+export const isHeld = (code) => held.has(code)
+
 // Registers a one-shot key (fires on keydown, never on auto-repeat).
 export function onKey(code, fn) {
   keyActions.set(code, fn)

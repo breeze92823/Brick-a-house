@@ -1,0 +1,1134 @@
+import {
+  Color,
+  ConeGeometry,
+  DynamicDrawUsage,
+  Group,
+  Matrix4,
+  Mesh,
+  MeshBasicMaterial,
+  Quaternion,
+  Vector3,
+  BackSide,
+  Raycaster,
+  Vector2,
+} from 'three'
+import { BUILD_PADS, COARSE_POINTER, MACHINES, SITE, SITE_HOUSES, TOOLS } from '../config.js'
+import { bake } from '../bake.js'
+import { collectColliders } from '../physics.js'
+import { onKey, isHeld, isLocked } from '../input.js'
+import { falloff, sfx } from '../audio.js'
+import { changed, classInfo, earnCoins, giveWins, profile, spendCoins, toolInfo, upgradeValue } from '../save.js'
+import { buildSiteWorld } from './world.js'
+import { buildPile } from './pile.js'
+import { buildCrane } from './crane.js'
+import { buildShop } from './shop.js'
+import { createHouse } from './house.js'
+import { createCarry } from './carry.js'
+import { slowmo } from '../timescale.js'
+import { kick, startCinematic, stopCinematic } from '../camera.js'
+import { createWreckingBall } from './wreck.js'
+import { SPECIALS, brickUniforms, shinyBrickMesh, specialMult, zoneMat } from './kit.js'
+
+// The build site: grab bricks from the pile, carry them to the plot, and lay
+// each one by clicking / tapping the glowing slot on the house (hold to keep
+// placing once Hold to Place is bought). Owns the site world (hidden + colliders off
+// while you are in the hub), the grab/lay loop, milestones and the finale.
+// `ui` is the hub HUD (coins, toasts, popups, the TOOLS window); `hud` is the
+// site HUD.
+
+const GRAB_POOL = 32
+const v = new Vector3()
+const w = new Vector3()
+const m4 = new Matrix4()
+const q = new Quaternion()
+const sc = new Vector3()
+const held = new Vector3()
+const FIREWORK_COLORS = ['#ff4d5e', '#ffd23a', '#38e06a', '#2fc6ff', '#b45cff', '#ff8a1f', '#ffffff']
+
+export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands = null }) {
+  const root = new Group()
+  root.visible = false
+  scene.add(root)
+  const statics = new Group()
+
+  const { result: parts, colliders } = collectColliders(() => {
+    const world = buildSiteWorld(root, statics)
+    const pile = buildPile(root, fx)
+    const crane = buildCrane(root, statics, fx, pile)
+    const shop = buildShop(root, statics)
+    return { world, pile, crane, shop }
+  })
+  const { world, pile, crane, shop } = parts
+  // Phones: the small baked props skip the shadow pass (the house, pile, crane top and trees still cast).
+  const baked = bake(statics, !COARSE_POINTER)
+  baked.traverse((o) => {
+    if (o.isMesh) o.receiveShadow = true
+  })
+  baked.matrixAutoUpdate = false
+  root.add(baked)
+
+  const house = createHouse(root, fx)
+  const wreck = createWreckingBall(root)
+  let smashed = false // the finished house has been knocked down
+  let rebuildBonus = 1 // Coins multiplier on every brick of a rebuild after a smash
+  const carry = createCarry(scene, camera)
+  carry.root.visible = false
+
+  // Exit mat in the tunnel mouth.
+  const exitZone = zoneMat(root, SITE.exit.x, SITE.exit.z, '#4fd8ff', SITE.exit.r)
+  const zones = [...shop.zones, exitZone]
+
+  // The 3D guide arrow (points down at the goal).
+  const arrow = new Group()
+  const arrowGeo = new ConeGeometry(0.75, 1.5, 3)
+  arrowGeo.rotateX(Math.PI)
+  const arrowFill = new Mesh(arrowGeo, new MeshBasicMaterial({ color: SITE.colors.guide, fog: false }))
+  const arrowEdge = new Mesh(arrowGeo, new MeshBasicMaterial({ color: '#10203a', side: BackSide, fog: false }))
+  arrowEdge.scale.setScalar(1.14)
+  arrow.add(arrowFill, arrowEdge)
+  arrow.renderOrder = 3
+  root.add(arrow)
+
+  // Bricks flying from the pile into your hands.
+  const grabMesh = shinyBrickMesh(GRAB_POOL)
+  grabMesh.instanceMatrix.setUsage(DynamicDrawUsage)
+  grabMesh.frustumCulled = false
+  grabMesh.count = 0
+  grabMesh.setColorAt(0, new Color())
+  root.add(grabMesh)
+  const grabs = Array.from({ length: GRAB_POOL }, () => ({ on: false, t: 0, p0: new Vector3(), color: new Color(), kind: 0, spin: Math.random() * 6 }))
+
+  // Toss Mode: thrown bricks in flight (world space).
+  const TOSS = SITE.toss
+  const TOSS_POOL = 8
+  const BRICK_SIZE = new Vector3(0.5, 0.21, 0.27)
+  const tossMesh = shinyBrickMesh(TOSS_POOL)
+  tossMesh.instanceMatrix.setUsage(DynamicDrawUsage)
+  tossMesh.frustumCulled = false
+  tossMesh.castShadow = true
+  tossMesh.count = 0
+  tossMesh.setColorAt(0, new Color())
+  root.add(tossMesh)
+  const tosses = Array.from({ length: TOSS_POOL }, () => ({ on: false, t: 0, p: new Vector3(), v: new Vector3(), q: new Quaternion(), s0: new Vector3(), spin: new Vector3(), color: new Color(), kind: 0, dist: 0, bounces: 0, missed: false }))
+  let tossQueued = false
+  let tossTimer = 0
+  const qq = new Quaternion()
+  const fwd = new Vector3()
+
+  // --- State ---
+  let active = false
+  let houseId = 'cottage'
+  let spec = SITE_HOUSES.cottage
+  let houseName = ''
+  let buildTime = 0
+  let done = false
+  let finale = 0 // s left of fireworks
+  let fireworkTimer = 0
+  let hits = []
+  let incoming = 0
+  let grabTimer = 0
+  let owed = 0
+  let bricksLaid = 0
+  let noteStage = -1 // the build stage the melody is in
+  let noteIndex = 0 // bricks laid so far in that stage
+  let bonusStage = -1 // the stage the bonus slot was rolled for
+  let bonusAt = -1 // which brick of that stage is the bonus slot (-1: none)
+  let exitTime = 0
+  let leaving = false
+  let mouseHeld = false
+  let fullWarned = false
+  let emptyWarned = 0
+  let trial = null // { id, until }
+  let trialUsed = false
+  let onLeave = () => {}
+  let lastHotbarTick = -1
+  let placeCooldown = 0 // s until the next brick can be placed
+  let placeQueued = false // a click landed during the cooldown: place when ready
+  // Timing ring + combo (SITE.timing).
+  let ringT = 0 // 0 = just restarted .. 1 = on the slot (the PERFECT point)
+  let ringLive = false // the ring runs while you can lay here
+  let combo = 0 // PERFECT presses in a row (GOOD keeps it, OK / Hold ends it)
+  let queuedGrade = null // the grade of the queued press, or 'hold'
+  const ringScreen = { x: 0, y: 0, on: false }
+  let ePressed = false
+
+  // Picking: click a brick (the crosshair while the cursor is locked, else under
+  // the mouse), or tap one on touch. Holding the button keeps grabbing whatever
+  // you aim at. A tap = a short touch that barely moved, on the world (not a button).
+  const mouse = { x: 0, y: 0, on: false }
+  let pick = null // { x, y } screen point, or { center: true }
+  const taps = new Map()
+  const onWorld = (t) => t === canvas || !!t?.closest?.('.touch-zone')
+  window.addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'mouse') return
+    mouse.x = e.clientX
+    mouse.y = e.clientY
+    mouse.on = true
+  })
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (active && e.button === 2 && onWorld(e.target) && profile.toss) tossQueued = true // right-click tosses
+      if (!active || e.button !== 0 || !onWorld(e.target)) return
+      if (e.pointerType === 'mouse') {
+        mouseHeld = true
+        pick = isLocked() ? { center: true } : { x: e.clientX, y: e.clientY }
+      } else taps.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now() })
+    },
+    true,
+  )
+  window.addEventListener(
+    'pointerup',
+    (e) => {
+      if (e.pointerType === 'mouse' && e.button === 0) mouseHeld = false
+      const t = taps.get(e.pointerId)
+      taps.delete(e.pointerId)
+      if (t && active && performance.now() - t.t < 350 && Math.hypot(e.clientX - t.x, e.clientY - t.y) < 14) pick = { x: e.clientX, y: e.clientY }
+    },
+    true,
+  )
+  window.addEventListener('blur', () => {
+    mouseHeld = false
+  })
+  const ray = new Raycaster()
+  const ndc = new Vector2()
+  function rayAt(sx, sy) {
+    ndc.set((sx / window.innerWidth) * 2 - 1, -(sy / window.innerHeight) * 2 + 1)
+    ray.setFromCamera(ndc, camera)
+    return ray.ray
+  }
+  function aimAt(sx, sy) {
+    const { origin: a, direction: d } = rayAt(sx, sy)
+    return pile.raycast(a.x, a.y, a.z, d.x, d.y, d.z, SITE.pile.reachRay)
+  }
+  // Is the glowing slot on the house under this screen point (and in reach)?
+  function aimSlot(sx, sy) {
+    const { origin: a, direction: d } = rayAt(sx, sy)
+    return house.aimSlot(a.x, a.y, a.z, d.x, d.y, d.z, SITE.place.reach) >= 0
+  }
+  onKey('KeyE', () => {
+    if (active) ePressed = true
+  })
+  onKey('KeyT', () => {
+    if (!active) return
+    if (!profile.toss) buyToss()
+    else tossQueued = true
+  })
+  onKey('KeyH', () => {
+    if (active && !profile.holdPlace) buyHold()
+  })
+
+  // Hold to Place: a one-off unlock, bought with Coins.
+  function buyHold() {
+    if (profile.holdPlace) return
+    const price = SITE.place.holdPrice
+    if (!spendCoins(price)) {
+      sfx.error()
+      ui.toast(`You need ${price} coins for Hold to Place. Lay more bricks!`, 'bad')
+      return
+    }
+    profile.holdPlace = true
+    changed({ type: 'unlock', id: 'holdPlace' })
+    sfx.levelUp()
+    ui.toast('Hold to Place unlocked! Hold to keep laying bricks.', 'gold')
+    fx.burst('sparkle', carry.root.position.x, 1.6, carry.root.position.z, { count: 16 })
+  }
+
+  // Toss Mode: a one-off unlock, bought with Coins.
+  function buyToss() {
+    if (profile.toss) return
+    const price = TOSS.price
+    if (!spendCoins(price)) {
+      sfx.error()
+      ui.toast(`You need ${price} coins for Toss Mode. Lay more bricks!`, 'bad')
+      return
+    }
+    profile.toss = true
+    changed({ type: 'unlock', id: 'toss' })
+    sfx.levelUp()
+    ui.toast(COARSE_POINTER ? 'Toss Mode unlocked! Aim at the house and tap TOSS.' : 'Toss Mode unlocked! Aim at the house and press T or right-click.', 'gold')
+    fx.burst('sparkle', carry.root.position.x, 1.6, carry.root.position.z, { count: 16 })
+  }
+
+  // Throw the top brick: a lob onto the slot when you aim near it, else straight out.
+  function throwBrick() {
+    const b = tosses.find((t) => !t.on)
+    if (!b || carry.count <= 0) return
+    const top = carry.top()
+    b.p.copy(top.pos)
+    b.q.copy(top.quat)
+    b.s0.copy(top.scale)
+    const brick = carry.pop()
+    b.color.copy(brick.color)
+    b.kind = brick.kind
+    b.on = true
+    b.t = 0
+    b.bounces = 0
+    b.missed = false
+    b.spin.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize()
+    const cam = camera.position
+    fwd.set(0, 0, -1).applyQuaternion(camera.quaternion)
+    house.slotCenter(w)
+    b.dist = Math.hypot(w.x - cam.x, w.z - cam.z)
+    v.copy(w).sub(cam)
+    const aimed = house.remaining > 0 && b.dist < TOSS.range && fwd.angleTo(v) < TOSS.assist
+    if (aimed) {
+      const T = TOSS.time.base + TOSS.time.perM * b.dist
+      b.v.set((w.x - b.p.x) / T, (w.y - b.p.y + 0.5 * TOSS.gravity * T * T) / T, (w.z - b.p.z) / T)
+    } else b.v.copy(fwd).multiplyScalar(TOSS.speed).add(v.set(0, 3, 0))
+    const i = tosses.indexOf(b)
+    tossMesh.setColorAt(i, b.color)
+    tossMesh.setKind(i, b.kind)
+    tossMesh.instanceColor.needsUpdate = true
+    sfx.toss()
+    hands?.toss()
+  }
+
+  function updateTosses(dt) {
+    let top = 0
+    for (let k = 0; k < TOSS_POOL; k++) {
+      const b = tosses[k]
+      if (!b.on) continue
+      b.t += dt
+      b.v.y -= TOSS.gravity * dt
+      b.p.addScaledVector(b.v, dt)
+      b.q.multiply(qq.setFromAxisAngle(b.spin, 9 * dt))
+      // Snaps into the slot once close enough: laid from here (a short hop in).
+      if (!b.missed && !done && house.remaining > 0) {
+        house.slotCenter(w)
+        if (b.p.distanceTo(w) < TOSS.magnet) {
+          b.on = false
+          let shot = null
+          for (const s of TOSS.shots) if (b.dist >= s[0]) shot = s
+          sc.lerpVectors(b.s0, BRICK_SIZE, Math.min(1, b.t / 0.15))
+          layOne('toss', { pos: b.p.clone(), quat: b.q.clone(), scale: sc.clone(), brick: { color: b.color.clone(), kind: b.kind }, mult: shot ? shot[1] : 1, label: shot ? shot[2] : null })
+          if (shot) fx.burst('sparkle', b.p.x, b.p.y, b.p.z, { count: 14, color: '#7fe8ff', power: 1.2 })
+          continue
+        }
+      }
+      // Bounces on the ground (a miss), then pops back into your stack.
+      const gy = house.groundAt(b.p.x, b.p.z) + 0.11
+      if (b.p.y < gy && b.v.y < 0) {
+        b.p.y = gy
+        b.v.y *= -0.35
+        b.v.x *= 0.6
+        b.v.z *= 0.6
+        if (!b.bounces) {
+          fx.burst('dust', b.p.x, gy, b.p.z, { count: 3, color: '#c9a07c' })
+          sfx.brick(0.7)
+        }
+        b.bounces++
+        b.missed = true
+      }
+      if (b.bounces >= 3 || b.t > 3.5) {
+        b.on = false
+        fx.burst('sparkle', b.p.x, b.p.y + 0.2, b.p.z, { count: 8, color: '#ffffff' })
+        ui.floatText('MISSED! BACK TO YOU', b.p.x, b.p.y + 0.6, b.p.z, '#ffffff')
+        sfx.pop()
+        carry.push(b.color, b.kind)
+        continue
+      }
+      if (b.kind || b.dist >= TOSS.shots[0][0]) fx.burst('glint', b.p.x, b.p.y, b.p.z, { count: 1, color: '#bff6ff', power: 0.5 })
+      sc.lerpVectors(b.s0, BRICK_SIZE, Math.min(1, b.t / 0.15))
+      m4.compose(b.p, b.q, sc)
+      tossMesh.setMatrixAt(k, m4)
+      top = k + 1
+    }
+    // Hide finished slots below the top live one.
+    for (let k = 0; k < top; k++) if (!tosses[k].on) tossMesh.setMatrixAt(k, m4.makeScale(0, 0, 0))
+    tossMesh.count = top
+    if (top) tossMesh.instanceMatrix.needsUpdate = true
+  }
+
+  // The HUD's NEXT goal: Hold to Place, then the cheapest tool you don't own
+  // (Coins only), then nothing.
+  function nextGoal(touch) {
+    if (!profile.holdPlace) return { kind: 'hold', name: 'HOLD TO PLACE', price: SITE.place.holdPrice, key: touch ? '' : 'H' }
+    if (!profile.toss) return { kind: 'toss', name: 'TOSS MODE', price: TOSS.price, key: touch ? '' : 'T' }
+    let tool = null
+    for (const t of TOOLS) if (!profile.tools.includes(t.id) && (!tool || t.price < tool.price)) tool = t
+    return tool ? { kind: 'tool', name: tool.name.toUpperCase(), rest: 'AT THE TOOL SHOP!', price: tool.price } : null
+  }
+
+  // --- Tools + stats ---
+  const currentTool = () => toolInfo(trial ? trial.id : profile.tool)
+  const machine = () => MACHINES.find((m) => m.id === profile.machine) ?? MACHINES[0]
+  const capacity = () => SITE.baseCarry + Math.round(upgradeValue('bricks')) + currentTool().carry
+  const laySpeed = () => currentTool().lay * classInfo().build * machine().speed
+
+  function hotbarSlots() {
+    const owned = TOOLS.filter((t) => profile.tools.includes(t.id))
+    const slots = owned.map((t) => ({ id: t.id, name: t.name, label: t.name.split(' ').pop().toUpperCase() }))
+    const next = TOOLS.find((t) => !profile.tools.includes(t.id))
+    if (next && (!trialUsed || trial)) {
+      const left = trial ? Math.max(0, Math.ceil(trial.until - buildTime)) : null
+      slots.push({ id: next.id, name: next.name, label: 'TRY', trial: true, left: trial && trial.id === next.id ? left : null })
+    }
+    return slots.slice(0, 6)
+  }
+  function selectSlot(i) {
+    if (!active) return
+    const slots = hotbarSlots()
+    const s = slots[i]
+    if (!s) return
+    if (s.trial) {
+      if (trial) return
+      trial = { id: s.id, until: buildTime + SITE.trialSeconds }
+      trialUsed = true
+      sfx.levelUp()
+      ui.toast(`Trying the ${s.name} for ${SITE.trialSeconds}s!`, 'gold')
+      fx.burst('sparkle', carry.root.position.x, 1.6, carry.root.position.z, { count: 16 })
+    } else {
+      if (trial) trial = null
+      profile.tool = s.id
+      changed({ type: 'tool' })
+      sfx.equip()
+    }
+    hud.setHotbar(hotbarSlots(), currentTool().id)
+  }
+  for (let i = 0; i < 6; i++) onKey(`Digit${i + 1}`, () => selectSlot(i))
+
+  // --- Grab ---
+  function emptyWarning() {
+    if (buildTime - emptyWarned > 4) {
+      emptyWarned = buildTime
+      sfx.error()
+      ui.toast('The pile is empty - the crane is on its way!', 'bad')
+    }
+  }
+  // Pull brick i out of the pile and send it flying into your hands.
+  function grabOne(i) {
+    if (i < 0 || !pile.remove(i)) return false
+    const top = pile.brick(i)
+    const slot = grabs.find((g) => !g.on)
+    incoming++
+    hands?.grab()
+    const n = carry.count + incoming
+    sfx.grab(n, top.kind)
+    fx.burst('dust', top.x, top.y, top.z, { count: 3, color: '#c98f74', power: 0.7 })
+    fx.burst('debris', top.x, top.y, top.z, { count: 2, color: '#b8573c' })
+    if (top.kind) {
+      const sp = SPECIALS[top.kind]
+      fx.burst('sparkle', top.x, top.y + 0.2, top.z, { count: 10 + top.kind * 6, color: sp.glint })
+      if (top.kind === 3) fx.burst('confetti', top.x, top.y + 0.4, top.z, { count: 24, power: 0.7 })
+      ui.floatText(`${sp.name} BRICK! x${sp.mult}`, top.x, top.y + 1, top.z, sp.text)
+    }
+    if (!slot) {
+      incoming--
+      carry.push(top.color, top.kind)
+      return true
+    }
+    slot.on = true
+    slot.t = 0
+    slot.p0.set(top.x, top.y, top.z)
+    slot.color.copy(top.color)
+    slot.kind = top.kind
+    grabMesh.setColorAt(grabs.indexOf(slot), slot.color)
+    grabMesh.setKind(grabs.indexOf(slot), slot.kind)
+    grabMesh.instanceColor.needsUpdate = true
+    return true
+  }
+  // One grab action: the brick you picked, plus extra ones (bigger tools grab
+  // several) taken from the face of the pile in front of you.
+  function grabAction(first, cap) {
+    if (pile.stock <= 0) return emptyWarning()
+    let got = grabOne(first) ? 1 : 0
+    const k = currentTool().grab
+    const e = camera.position
+    for (let j = got; j < k && carry.count + incoming < cap; j++) if (grabOne(pile.assist(e.x, e.y, e.z))) got++
+    if (carry.count + incoming >= cap && !fullWarned) {
+      fullWarned = true
+      sfx.full()
+    }
+    return got
+  }
+
+  function updateGrabs(dt) {
+    let topIdx = 0
+    for (let i = 0; i < GRAB_POOL; i++) {
+      const g = grabs[i]
+      if (!g.on) continue
+      g.t += dt / 0.26
+      if (g.t >= 1) {
+        g.on = false
+        incoming--
+        carry.push(g.color, g.kind)
+        m4.makeScale(0, 0, 0)
+        grabMesh.setMatrixAt(i, m4)
+        continue
+      }
+      carry.slotWorld(w)
+      const t = g.t
+      const e = t * t * (3 - 2 * t)
+      v.lerpVectors(g.p0, w, e)
+      v.y += Math.sin(t * Math.PI) * 0.9
+      q.setFromAxisAngle(sc.set(0.3, 1, 0.2).normalize(), g.spin + t * 9)
+      // From pile size to held size, with a little pop on the way.
+      carry.heldSize(held)
+      const pop = 1 + Math.sin(t * Math.PI) * 0.15
+      sc.set((0.57 + (held.x - 0.57) * e) * pop, (0.26 + (held.y - 0.26) * e) * pop, (0.27 + (held.z - 0.27) * e) * pop)
+      m4.compose(v, q, sc)
+      grabMesh.setMatrixAt(i, m4)
+      topIdx = i + 1
+    }
+    grabMesh.count = topIdx
+    if (topIdx) grabMesh.instanceMatrix.needsUpdate = true
+  }
+
+  // --- Lay ---
+  // Pieces the next carried brick fills (its slot on the house).
+  function nextChunk() {
+    if (!spec || house.remaining <= 0) return 0
+    if (bricksLaid + 1 >= spec.needed) return house.remaining
+    return Math.max(1, Math.floor(owed + house.total / spec.needed))
+  }
+  // --- Timing ring + combo ---
+  const TIMING = SITE.timing
+  const ringPeriod = () => Math.min(TIMING.period.max, Math.max(TIMING.period.min, (SITE.layInterval / laySpeed()) * TIMING.period.perCooldown))
+  function comboTier(n) {
+    let t = null
+    for (const c of TIMING.combo) if (n >= c[0]) t = c
+    return t // [from, Coins multiplier, trail level] or null
+  }
+  function showCombo() {
+    const t = comboTier(combo)
+    hud.setCombo(combo, t ? t[1] : 1, t ? t[2] : 0)
+  }
+  function endCombo(loud) {
+    if (combo >= 2) {
+      hud.comboLost()
+      if (loud) sfx.comboLost()
+    }
+    combo = 0
+    showCombo()
+  }
+  // A press to lay: graded by where the ring is right now (even if the brick
+  // waits for the cooldown), feedback at once. With the slot off screen you
+  // cannot see the ring: the press is not graded and the combo just waits.
+  function pressPlace() {
+    if (placeQueued) return
+    placeQueued = true
+    if (!ringScreen.on) {
+      queuedGrade = 'blind'
+      return
+    }
+    const d = Math.abs(ringT - 1)
+    const grade = d <= TIMING.perfect ? 'perfect' : d <= TIMING.good ? 'good' : 'ok'
+    queuedGrade = grade
+    const gx = ringScreen.on ? ringScreen.x : window.innerWidth / 2
+    const gy = ringScreen.on ? ringScreen.y : window.innerHeight / 2
+    if (grade === 'perfect') {
+      combo++
+      sfx.perfect(combo)
+      hud.grade('PERFECT!', 'perfect', gx, gy)
+      showCombo()
+    } else if (grade === 'good') {
+      sfx.good()
+      hud.grade('GOOD', 'good', gx, gy)
+    } else {
+      hud.grade('OK', 'ok', gx, gy)
+      endCombo(true)
+    }
+  }
+  // Hold to Place repeats: not graded; they end a combo quietly.
+  function holdPlace() {
+    if (placeQueued) return
+    placeQueued = true
+    queuedGrade = 'hold'
+    endCombo(false)
+  }
+
+  // The golden bonus slot: rolled once per build stage (SITE.bonusSlot.chance),
+  // at a random brick of it. Is the slot the next brick fills the bonus one?
+  function slotIsBonus() {
+    if (!spec || house.remaining <= 0) return false
+    const s = house.stageOf(house.launched)
+    if (s >= house.stages.length) return false
+    if (s !== bonusStage) {
+      bonusStage = s
+      const st = house.stages[s]
+      const bricks = Math.max(1, Math.floor((st.end - Math.max(st.start, house.launched)) / (house.total / spec.needed)))
+      bonusAt = Math.random() < SITE.bonusSlot.chance ? Math.floor(Math.random() * bricks) : -1
+    }
+    return (s === noteStage ? noteIndex : 0) === bonusAt
+  }
+
+  // Lay one brick: the top of your stack, or `thrown` (a tossed brick that
+  // snapped into the slot: { pos, quat, scale, brick, mult, label }).
+  function layOne(grade = 'ok', thrown = null) {
+    const isBonus = slotIsBonus()
+    let pos, quat, scale, brick
+    if (thrown) ({ pos, quat, scale, brick } = thrown)
+    else {
+      const from = carry.top()
+      pos = from.pos.clone()
+      quat = from.quat.clone()
+      scale = from.scale.clone()
+      brick = carry.pop()
+    }
+    if (!brick) return
+    bricksLaid++
+    const per = house.total / spec.needed
+    owed += per
+    let n = Math.floor(owed)
+    owed -= n
+    if (bricksLaid >= spec.needed) n = house.remaining // the last brick finishes it
+    const specialColor = brick.kind ? brick.color : null
+    // This brick's melody note belongs to the stage its first piece is in.
+    const stageNow = house.stageOf(house.launched)
+    if (stageNow !== noteStage) {
+      noteStage = stageNow
+      noteIndex = 0
+    }
+    const note = noteIndex++
+    // Timing payout: PERFECT x perfectMult, and the combo tier's multiplier
+    // (+ its flight trail) on PERFECT / GOOD presses.
+    const tier = grade === 'perfect' || grade === 'good' ? comboTier(combo) : null
+    const bonus = (grade === 'perfect' ? TIMING.perfectMult : 1) * (tier ? tier[1] : 1) * (isBonus ? SITE.bonusSlot.mult : 1) * (thrown?.mult ?? 1) * rebuildBonus
+    house.launch(n, pos, quat, scale, brick.kind, specialColor, tier ? tier[2] : 0)
+    if (!thrown) {
+      sfx.toss()
+      hands?.toss()
+    }
+    const mult = specialMult(brick.kind)
+    const got = earnCoins(spec.coinsPerBrick * mult * bonus * classInfo().coins, 'build')
+    house.nextTarget(v)
+    const sp = SPECIALS[brick.kind]
+    const { x, y, z } = v
+    const kind = brick.kind
+    const coinBurst = mult > 1 || bricksLaid % 2 === 0
+    // The reward pops when the brick lands (with its thud), not when it leaves your hands.
+    setTimeout(() => {
+      if (!active) return
+      sfx.buildNote(note, stageNow)
+      // At most two tags (toss shot, bonus slot, shiny), then the Coins.
+      const tags = [thrown?.label, isBonus ? `BONUS x${SITE.bonusSlot.mult}!` : null, sp ? `${sp.name} x${mult}!` : null].filter(Boolean).slice(0, 2)
+      const color = isBonus ? '#ffb347' : thrown?.label ? '#7fe8ff' : sp ? sp.text : bonus > 1 ? '#fff3a0' : '#ffe066'
+      ui.floatText(`${tags.join(' ')}${tags.length ? ' ' : ''}+${got}`, x, y + 0.6, z, color)
+      if (isBonus) {
+        sfx.bonusSlot()
+        fx.burst('sparkle', x, y + 0.3, z, { count: 20, color: '#ffb347', power: 1.3 })
+        fx.burst('ring', x, y, z, { count: 20, color: '#ff9d1f', power: 0.8 })
+      }
+      if (sp) {
+        fx.burst('sparkle', x, y + 0.3, z, { count: 12 + kind * 8, color: sp.glint, power: 1.2 })
+        if (kind >= 2) sfx.milestone()
+      }
+      if (coinBurst || isBonus) ui.flyCoins(x, y, z, mult > 1 ? Math.min(12, 3 + kind * 3) : isBonus ? 5 : 1)
+    }, SITE.flight * 1000)
+    profile.bricksLaid = (profile.bricksLaid ?? 0) + 1
+  }
+
+  // A build stage done (house.js runs the sweep + wave): banner, chord, bonus.
+  house.onStage = (i, st) => {
+    if (!active || done || house.done || bricksLaid >= spec.needed) return // the last brick gets the finale instead
+    sfx.stageDone(i)
+    const got = earnCoins(spec.coinsPerBrick * SITE.stageBonus * classInfo().coins, 'stage')
+    hud.stage(st.label, `+${got} coins`)
+    const c = house.center
+    ui.flyCoins(c.x, house.topY * house.progress + 1, c.z, 3)
+  }
+
+  // A shiny brick landed (house.js runs the burst): slow motion, flash, sound.
+  house.onShiny = (kind) => {
+    if (!active) return
+    const sm = SITE.shinySlowmo[kind]
+    if (sm) slowmo(sm[0], sm[1])
+    hud.flash(['', 'gold', 'diamond', 'rainbow'][kind])
+    sfx.shinyLand(kind)
+  }
+
+  // --- Wrecking ball ---
+  // SMASH IT!: the ball swings in from the side you are not looking from, the
+  // camera frames it, the house becomes loose bricks you can kick around.
+  function smash() {
+    if (!active || !done || smashed || wreck.active) return
+    smashed = true
+    hud.showEnd(false)
+    const c = house.center.clone().setY(0)
+    // Swing across your view: the ball starts 90 degrees round from you.
+    let dx = camera.position.x - c.x
+    let dz = camera.position.z - c.z
+    const len = Math.hypot(dx, dz) || 1
+    dx /= len
+    dz /= len
+    const side = new Vector3(dz, 0, -dx)
+    const half = Math.abs(side.x) * (spec.w / 2 + 0.4) + Math.abs(side.z) * (spec.d / 2 + 0.4)
+    sfx.whoosh()
+    wreck.start({
+      center: c,
+      side,
+      half,
+      topY: house.topY,
+      onImpact: (at, dir) => {
+        if (!active) return
+        const W = SITE.wreck
+        house.shatter(at, dir, COARSE_POINTER ? W.maxBodies.touch : W.maxBodies.desktop)
+        sfx.wreck()
+        kick(1, 3.5)
+        fx.burst('ring', at.x, 0.5, at.z, { count: 48, color: '#d9b48c', power: 1.8 })
+        for (let k = 0; k < 14; k++) fx.burst('dust', at.x + (Math.random() - 0.5) * 5, at.y * Math.random(), at.z + (Math.random() - 0.5) * 5, { count: 2, color: '#c9a07c', power: 2.2 })
+        fx.burst('debris', at.x, at.y, at.z, { count: 16, color: '#b9432e' })
+        setTimeout(() => {
+          if (!active || !smashed) return
+          const pct = Math.round((W.rebuildBonus - 1) * 100)
+          hud.showEnd(true, 'smashed', pct)
+        }, 2600)
+      },
+    })
+    // Frame it from where you stand, drifting a little round.
+    const narrow = Math.min(1.7, Math.max(1, 1 / Math.sqrt(window.innerWidth / window.innerHeight)))
+    hud.cinematic(true)
+    startCinematic({
+      center: c.clone().setY(house.topY * 0.4),
+      radius: (Math.max(spec.w, spec.d) * 1.2 + 10) * narrow,
+      height: (house.topY * 0.45 + 4) * narrow,
+      duration: SITE.wreck.orbit.duration,
+      spin: SITE.wreck.orbit.spin,
+      onEnd: () => hud.cinematic(false),
+    })
+  }
+  // After a smash: the bricks shrink away, then a fresh build with the bonus.
+  function rebuild() {
+    hud.showEnd(false)
+    wreck.stop()
+    house.fadeDebris(0.6)
+    sfx.whoosh()
+    setTimeout(() => {
+      if (!active) return
+      start()
+      rebuildBonus = SITE.wreck.rebuildBonus
+      hud.setObjective('GRAB A BRICK', 'go')
+      ui.toast(`REBUILD BONUS: +${Math.round((rebuildBonus - 1) * 100)}% coins on every brick!`, 'gold')
+    }, 650)
+  }
+
+  // --- Finale ---
+  function complete() {
+    done = true
+    finale = SITE.finale.fireworks
+    fireworkTimer = 0.9 // the first rocket once the camera has pulled back
+    house.showAllFrames()
+    slowmo(...SITE.finale.slowmo)
+    setTimeout(() => active && house.startFinale(), 450)
+    sfx.complete()
+    const c = house.center
+    fx.burst('confetti', c.x, house.topY + 2, c.z, { count: 120, power: 1.4 })
+    fx.burst('ring', c.x, 0.5, c.z, { count: 48, color: '#b6ff3a', power: 1.6 })
+    fx.burst('sparkle', c.x, house.topY, c.z, { count: 40, power: 1.6 })
+    hud.setObjective('HOUSE COMPLETE!', 'done')
+    const time = buildTime
+    const firstBest = !profile.bestBuild || time < profile.bestBuild
+    if (firstBest) profile.bestBuild = time
+    profile.housesBuilt = (profile.housesBuilt ?? 0) + 1
+    // The camera circles the house; the reward pops as it hands back.
+    hud.cinematic(true)
+    const narrow = Math.min(1.7, Math.max(1, 1 / Math.sqrt(window.innerWidth / window.innerHeight)))
+    const c2 = house.center.clone()
+    c2.y = house.topY * 0.45
+    startCinematic({
+      center: c2,
+      // Narrow (portrait) screens see less sideways: back off so the whole house fits.
+      radius: (Math.max(spec.w, spec.d) * 1.15 + 8) * narrow,
+      height: (house.topY * 0.5 + 3) * narrow,
+      duration: SITE.finale.orbit.duration,
+      spin: SITE.finale.orbit.spin,
+      onEnd: () => {
+        hud.cinematic(false)
+        reward()
+      },
+    })
+    const reward = () => {
+      if (!active) return
+      giveWins(spec.wins)
+      const got = earnCoins(spec.coins, 'house')
+      const m = Math.floor(time / 60)
+      const s = String(Math.floor(time % 60)).padStart(2, '0')
+      ui.reward({
+        title: 'HOUSE BUILT!',
+        text: `${houseName} in ${m}:${s}${firstBest ? ' (best!)' : ''}<br>+${spec.wins} Win${spec.wins > 1 ? 's' : ''} &nbsp; +${got.toLocaleString('en-US')} coins &nbsp; + a free egg!`,
+        after: (pt) => {
+          ui.flyCoins(0, 0, 0, 14, pt)
+          ui.hatch?.('brick', true)
+          hud.showEnd(true)
+        },
+      })
+    }
+  }
+
+  function updateFinale(dt, listener) {
+    if (finale <= 0) return
+    finale -= dt
+    fireworkTimer -= dt
+    if (fireworkTimer <= 0) {
+      fireworkTimer = 0.28 + Math.random() * 0.3
+      const c = house.center
+      const x = c.x + (Math.random() - 0.5) * 14
+      const z = c.z + (Math.random() - 0.5) * 10
+      const y = house.topY + 3.5 + Math.random() * 5
+      const color = FIREWORK_COLORS[Math.floor(Math.random() * FIREWORK_COLORS.length)]
+      // Launch trail now, burst a beat later.
+      fx.burst('rise', x, 1, z, { count: 6, power: 0.2, color: '#fff3c0' })
+      setTimeout(() => {
+        if (!active) return
+        fx.burst('firework', x, y, z, { count: 70, color })
+        fx.burst('glint', x, y, z, { count: 1, color: '#ffffff', power: 3 })
+      }, 420)
+      sfx.firework(falloff(Math.hypot(listener.x - x, listener.z - z) * 0.6))
+    }
+  }
+
+  // --- Guide (3D arrow + edge pointer) ---
+  function updateGuide(elapsed, target) {
+    // At the house the glowing slot itself is the marker: no 3D arrow in your face.
+    arrow.visible = !!target && target !== slotTarget
+    if (!target) {
+      hud.pointer(0, 0, false)
+      return
+    }
+    arrow.position.set(target.x, target.y + Math.abs(Math.sin(elapsed * 3)) * 0.6, target.z)
+    arrow.rotation.y = elapsed * 2
+    // Off-screen: an arrow at the screen edge pointing the way.
+    const p = project(target.x, target.y, target.z, true)
+    const W = window.innerWidth
+    const H = window.innerHeight
+    const m = 70
+    if (p.inFront && p.x > m && p.x < W - m && p.y > m && p.y < H - m) {
+      hud.pointer(0, 0, false)
+      return
+    }
+    let dx = p.x - W / 2
+    let dy = p.y - H / 2
+    if (!p.inFront) {
+      dx = -dx
+      dy = -dy
+    }
+    const k = Math.min((W / 2 - m) / Math.max(1e-3, Math.abs(dx)), (H / 2 - m) / Math.max(1e-3, Math.abs(dy)))
+    hud.pointer(W / 2 + dx * k, H / 2 + dy * k, true, Math.atan2(dy, dx))
+  }
+
+  const pileTarget = { x: pile.x, y: 4.6, z: pile.z }
+  const houseTarget = { x: house.center.x, y: 0, z: 0 }
+  const slotTarget = new Vector3()
+
+  function start() {
+    house.reset()
+    wreck.stop()
+    smashed = false
+    rebuildBonus = 1
+    pile.reset()
+    crane.reset()
+    carry.clear()
+    for (const g of grabs) g.on = false
+    for (const t of tosses) t.on = false
+    tossMesh.count = 0
+    tossQueued = false
+    grabMesh.count = 0
+    incoming = 0
+    owed = 0
+    bricksLaid = 0
+    noteStage = -1
+    noteIndex = 0
+    bonusStage = -1
+    bonusAt = -1
+    combo = 0
+    ringT = 0
+    queuedGrade = null
+    showCombo()
+    buildTime = 0
+    done = false
+    finale = 0
+    hits = SITE.milestones.map(() => false)
+    trial = null
+    trialUsed = false
+    fullWarned = false
+    placeCooldown = 0
+    placeQueued = false
+    ePressed = false
+    exitTime = 0
+    leaving = false
+    hud.show()
+    hud.showEnd(false)
+    hud.setProgress(0)
+  }
+
+  return {
+    root,
+    colliders,
+    pile, // (dev console)
+    house, // (dev console)
+    get active() {
+      return active
+    },
+    get carrying() {
+      return active && carry.count + incoming > 0
+    },
+    onLeave(fn) {
+      onLeave = fn
+    },
+    selectSlot,
+    buyHold: () => active && buyHold(),
+    buyToss: () => active && buyToss(),
+    // Called while the screen is faded out.
+    enter(id) {
+      houseId = SITE_HOUSES[id] ? id : 'cottage'
+      spec = SITE_HOUSES[houseId]
+      houseName = BUILD_PADS.list.find((p) => p.id === houseId)?.name ?? 'THE HOUSE'
+      active = true
+      root.visible = true
+      house.build(spec, houseName)
+      houseTarget.x = house.center.x
+      houseTarget.z = house.center.z + spec.d / 2 + 0.3 + SITE.house.margin * 0.55
+      houseTarget.y = 2.6
+      start()
+      hud.setHotbar(hotbarSlots(), currentTool().id)
+    },
+    exit() {
+      active = false
+      wreck.stop()
+      stopCinematic()
+      hud.cinematic(false)
+      root.visible = false
+      carry.root.visible = false
+      carry.clear()
+      house.clear()
+      crane.silence()
+      hud.hide()
+      for (const z of zones) {
+        if (z.active && z.id) ui.closeZone(z.id)
+        z.active = false
+      }
+    },
+    again() {
+      if (smashed) return rebuild()
+      sfx.whoosh()
+      start()
+      hud.setObjective('GRAB A BRICK', 'go')
+    },
+    smash,
+    refresh() {
+      shop.refreshTags()
+      if (active) hud.setHotbar(hotbarSlots(), currentTool().id)
+    },
+    update(dt, elapsed, player, firstPerson) {
+      if (!active) return
+      const p = player.renderPosition
+      brickUniforms.uTime.value = elapsed
+      if (!done) buildTime += dt
+      if (trial && buildTime >= trial.until) {
+        ui.toast(`Trial over! Get the ${toolInfo(trial.id).name} at the Tool Shop.`, 'gold')
+        trial = null
+        sfx.leave()
+      }
+
+      world.update(dt, elapsed)
+      pile.update(dt)
+      crane.update(dt, elapsed, p)
+      shop.update(dt, elapsed)
+      carry.update(dt, player, firstPerson)
+      updateGrabs(dt)
+      updateTosses(dt)
+      wreck.update(dt)
+      const dHouse = Math.hypot(p.x - house.center.x, p.z - house.center.z)
+      house.update(dt, elapsed, dHouse)
+      updateFinale(dt, p)
+
+      // Aim at the pile: the brick under the crosshair (or the mouse) lights up.
+      const cap = capacity()
+      const have = carry.count + incoming
+      const near = pile.near(p.x, p.z) && !done
+      const room = have < cap
+      const touchUi = document.body.classList.contains('touch-ui')
+      const centerAim = isLocked() || touchUi || !mouse.on
+      const ax = centerAim ? window.innerWidth / 2 : mouse.x
+      const ay = centerAim ? window.innerHeight / 2 : mouse.y
+      let aimed = -1
+      if (near) aimed = aimAt(ax, ay)
+      pile.highlight(room ? aimed : -1, elapsed)
+
+      // The house: the next brick's slot glows; aim at it to place.
+      const inZone = house.inZone(p.x, p.z) && p.y < 3
+      const canPlace = !done && carry.count > 0 && house.remaining > 0
+      house.setSlot(done ? 0 : nextChunk())
+      const slotAimed = canPlace && !near && aimSlot(ax, ay)
+      house.setHover(slotAimed)
+      hud.setAim((near && aimed >= 0 && room) || slotAimed)
+      const holdOwned = !!profile.holdPlace
+      if (near) hud.setButton(room ? 'grab' : 'full')
+      else if (canPlace && inZone) hud.setButton('place', holdOwned)
+      else if (canPlace && profile.toss) hud.setButton('toss')
+      else hud.setButton(null)
+
+      grabTimer -= dt
+      placeCooldown = Math.max(0, placeCooldown - dt)
+      if (pick) {
+        // A click / tap picks exactly the brick (or slot) under it.
+        const q = pick
+        pick = null
+        if (near && room) {
+          const i = q.center ? aimed : aimAt(q.x, q.y)
+          if (i >= 0) {
+            grabAction(i, cap)
+            grabTimer = SITE.grabInterval
+          } else if (pile.stock <= 0) emptyWarning()
+        } else if (near && !room) sfx.full()
+        else if (canPlace && (q.center ? slotAimed : aimSlot(q.x, q.y))) pressPlace()
+      }
+      // Held: the mouse keeps taking what it aims at; E / GRAB also pull the nearest visible brick.
+      const keyHold = isHeld('KeyE') || hud.grabHeld
+      if (near && room && grabTimer <= 0 && (mouseHeld || keyHold)) {
+        const e = camera.position
+        const i = aimed >= 0 ? aimed : keyHold ? pile.assist(e.x, e.y, e.z) : -1
+        if (i >= 0 || keyHold) grabAction(i, cap)
+        grabTimer = SITE.grabInterval
+      }
+      if (have < cap) fullWarned = false
+
+      // Place: a click / tap on the slot, E or the PLACE button (in the zone)
+      // lays one brick; with Hold to Place, holding keeps laying.
+      const tapped = hud.takeTap()
+      // Toss: T, right-click or the TOSS button (anywhere but at the pile).
+      if (hud.takeToss()) tossQueued = true
+      tossTimer = Math.max(0, tossTimer - dt)
+      if (tossQueued) {
+        tossQueued = false
+        if (profile.toss && canPlace && !near && tossTimer <= 0) {
+          throwBrick()
+          tossTimer = TOSS.interval
+        }
+      }
+      if (canPlace && inZone && (ePressed || tapped)) pressPlace()
+      if (canPlace && holdOwned && placeCooldown <= 0 && ((mouseHeld && slotAimed) || (inZone && keyHold))) holdPlace()
+      ePressed = false
+      if (!canPlace) placeQueued = false
+      if (placeQueued && placeCooldown <= 0) {
+        placeQueued = false
+        layOne(queuedGrade ?? 'ok')
+        queuedGrade = null
+        placeCooldown = SITE.layInterval / laySpeed()
+        house.setSlot(nextChunk())
+        ringT = 0
+      }
+
+      // Timing ring: runs while you can lay here, drawn over the slot. When the
+      // slot is off screen (narrow phone views) it waits at the screen edge
+      // towards the slot, so the timing is always visible.
+      const live = canPlace && (inZone || slotAimed)
+      if (live && !ringLive) ringT = 0
+      ringLive = live
+      ringScreen.on = live
+      if (live) {
+        ringT += dt / ringPeriod()
+        if (ringT > 1 + TIMING.good) ringT -= 1 + TIMING.good
+        house.slotCenter(w)
+        const sp = project(w.x, w.y, w.z, true)
+        const W = window.innerWidth
+        const H = window.innerHeight
+        let dx = sp.x - W / 2
+        let dy = sp.y - H / 2
+        if (!sp.inFront) {
+          dx = -dx * 1e3
+          dy = -dy * 1e3
+        }
+        const hx = Math.min(W * 0.36, W / 2 - 95) // clear of the side menus on narrow phones
+        const top = H * 0.2
+        const bottom = H * 0.2
+        const k = Math.min(1, hx / Math.max(1e-3, Math.abs(dx)), (dy < 0 ? top : bottom) / Math.max(1e-3, Math.abs(dy)))
+        ringScreen.x = W / 2 + dx * k
+        ringScreen.y = H / 2 + dy * k
+      }
+      const bonusNow = !done && slotIsBonus() // shown even with empty hands: worth a trip
+      house.setBonus(bonusNow)
+      hud.ring(ringScreen.x, ringScreen.y, ringScreen.on, ringT, Math.abs(ringT - 1) <= TIMING.perfect, bonusNow)
+      hud.setCooldown(placeCooldown)
+      hud.setNext(nextGoal(touchUi), profile.coins)
+
+      // Milestones + completion.
+      const prog = house.progress
+      hud.setProgress(prog)
+      SITE.milestones.forEach((mk, i) => {
+        if (!hits[i] && prog >= mk) {
+          hits[i] = true
+          hud.milestone(i)
+          sfx.milestone()
+          const got = earnCoins(spec.milestoneCoins, 'milestone')
+          ui.toast(`${Math.round(mk * 100)}% built! +${got} coins`, 'gold')
+          const c = house.center
+          fx.burst('confetti', c.x, house.topY * prog + 2, c.z, { count: 50 })
+          ui.flyCoins(c.x, 3, c.z, 6)
+        }
+      })
+      if (!done && house.done) {
+        hud.milestone(3)
+        complete()
+      }
+
+      // HUD numbers + objective.
+      hud.setCarry(carry.count + incoming, cap)
+      hud.setTimer(buildTime)
+      const tick = Math.floor(buildTime)
+      if (tick !== lastHotbarTick) {
+        lastHotbarTick = tick
+        hud.setHotbar(hotbarSlots(), currentTool().id)
+      }
+      let target = null
+      if (done) hud.setObjective(...(!smashed ? ['HOUSE COMPLETE!', 'done'] : house.debrisGone ? ['SMASH!', 'full'] : ['SMASHED! KICK THE BRICKS AROUND', 'done']))
+      else if (have === 0 && pile.stock === 0) {
+        hud.setObjective('WAIT FOR THE CRANE', 'wait')
+        target = pileTarget
+      } else if (have === 0) {
+        hud.setObjective(near ? (touchUi ? 'TAP A BRICK TO GRAB IT' : 'CLICK A BRICK TO GRAB IT') : 'GRAB A BRICK', 'go')
+        target = pileTarget
+      } else if (canPlace && (inZone || slotAimed)) {
+        hud.setObjective('LAY THE BRICK', 'go')
+        target = slotTarget
+        house.slotCenter(slotTarget)
+      } else if (!room) {
+        hud.setObjective('HANDS FULL! BUILD THE HOUSE', 'full')
+        target = houseTarget
+      } else if (near) {
+        hud.setObjective('GRAB MORE BRICKS', 'go')
+        target = pileTarget
+      } else {
+        hud.setObjective('LAY THE BRICKS AT THE HOUSE', 'go')
+        target = houseTarget
+      }
+      pileTarget.y = pile.topY + 1.4
+      updateGuide(elapsed, target)
+
+      // Zones: the shop mat opens the TOOLS window; the tunnel mat sends you home.
+      const t = (elapsed * 0.8) % 1
+      for (const z of zones) {
+        z.ring.scale.set(1 + t * 0.25, 1 + t * 0.25, 1)
+        z.ringMat.opacity = 0.8 * (1 - t)
+        z.matMat.opacity = 0.35 + Math.sin(elapsed * 3) * 0.12 + (z.active ? 0.3 : 0)
+        const dx = p.x - z.x
+        const dz = p.z - z.z
+        const inside = dx * dx + dz * dz < z.r * z.r && p.y < 2
+        if (inside && !z.active) {
+          z.active = true
+          fx.burst('ring', z.x, 0.3, z.z, { count: 18, color: z === exitZone ? '#7fe0ff' : '#ffe680' })
+          if (z.id) ui.openZone(z.id)
+          else sfx.join()
+        } else if (!inside && z.active) {
+          z.active = false
+          if (z.id) ui.closeZone(z.id)
+        }
+      }
+      if (exitZone.active && !leaving) {
+        exitTime += dt
+        const left = Math.ceil(SITE.exit.hold - exitTime)
+        hud.exitCountdown(`Back to the hub in ${Math.max(1, left)}...`)
+        if (Math.random() < 0.3) fx.burst('rise', exitZone.x, 0.2, exitZone.z, { count: 1, power: SITE.exit.r * 0.8, color: '#7fe0ff' })
+        if (exitTime >= SITE.exit.hold) {
+          leaving = true
+          hud.exitCountdown(null)
+          onLeave()
+        }
+      } else {
+        exitTime = 0
+        hud.exitCountdown(null)
+      }
+    },
+  }
+}
