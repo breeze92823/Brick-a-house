@@ -919,6 +919,7 @@ body:not(.touch-ui) .grab-btn.place { background: rgba(120, 90, 0, 0.55) !import
 /* Portrait / narrow: the panel spans the top with the menu row under it, so the card sits under both. */
 @media (max-width: 760px) and (orientation: portrait) {
   /* Under the menu row (hud.css) that sits under the panel; full width, as nothing runs down the edges. */
+  .touch-ui .tut-card { top: calc(var(--panel-bottom, 200px) + 6px); } /* touch: the menu row is in the top bar */
   .tut-card { top: calc(var(--panel-bottom, 200px) + 60px); left: calc(var(--safe-l) + var(--pad)); transform: none; width: min(calc(100vw - var(--safe-l) - var(--safe-r) - var(--pad) * 2), 380px); padding: 5px 10px 7px; }
   .tut-title { font-size: 15px; }
   .tut-text { font-size: 12px; }

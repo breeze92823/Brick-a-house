@@ -784,9 +784,14 @@
     transform: none;
   }
   .hud.at-site .hud-right { top: calc(var(--panel-bottom, 200px) + 4px); right: calc(var(--safe-r) + var(--pad)); font-size: inherit; }
-  .hud.at-site { --btn: 38px; }
-  .hud.at-site .side-btn { width: 50px; }
+  .hud.at-site { --btn: 34px; }
+  .hud.at-site .side-btn { width: 48px; }
   .hud.at-site .hud-right { gap: 0; }
+  /* Touch: the menu rides in the top bar, left of the day / respawn buttons (touch.css:
+     2 x 44px + 10px gap) and right of Boxity's toolbar, so nothing sits over the view. */
+  .touch-ui .hud.at-site .hud-right { top: calc(var(--safe-t) + 4px); right: calc(var(--safe-r) + 118px); }
+  .touch-ui .hud.at-site .side-btn .key-chip,
+  .touch-ui .hud.at-site .side-btn .badge { transform: scale(0.85); }
   /* At the site the money leaves the left column (Boxity's chat runs down it) and sits
      bottom-left, just above the HUB button (site-hud.css: HUB at --above + 6px, 44px tall). */
   .touch-ui .hud.at-site .hud-left {

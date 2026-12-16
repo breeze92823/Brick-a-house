@@ -412,6 +412,8 @@ export function createHouse(root, fx) {
   let boxes = null // per piece world AABB: minX, minY, minZ, maxX, maxY, maxZ
   let posOf = null // piece id -> its current index in plan.pieces (pickSlot swaps pieces)
   const ghostColor = new Color(SITE.colors.ghost)
+  // Teammates' aims (team builds): piece id -> their team colour, painted on that hologram block.
+  let claims = new Map()
   let slotEnd = 0
   const ghostMat = ghostMaterial(uniforms)
   const trimMat = new MeshStandardMaterial({ color: '#ffffff', roughness: 0.6 })
@@ -623,6 +625,7 @@ export function createHouse(root, fx) {
       ghost = new InstancedMesh(UNIT_BOX, ghostMat, N)
       boxes = new Float32Array(N * 6)
       posOf = new Int32Array(N)
+      claims = new Map()
       animT = new Float32Array(N)
       animAmp = new Float32Array(N)
       animOn = new Uint8Array(N)
@@ -954,6 +957,58 @@ export function createHouse(root, fx) {
         slotEnd = -1 // force the slot to redraw
       }
       this.setSlot(1)
+    },
+    // The open piece of the current layer nearest to world point (x, y, z), skipping piece ids in
+    // `skip` (teammates' aims) unless every open piece is in it. The current next piece (index
+    // `launched`) wins ties within `stick` m, so the target doesn't flicker as you walk. -1 = none.
+    nearestOpen(x, y, z, skip = null, stick = 0.75) {
+      if (!plan || launched >= plan.pieces.length) return -1
+      const end = plan.layerEnd[launched]
+      let best = -1
+      let bestD = Infinity
+      let any = -1
+      let anyD = Infinity
+      for (let i = launched; i < end; i++) {
+        const b = i * 6
+        const dx = (boxes[b] + boxes[b + 3]) / 2 - x
+        const dy = (boxes[b + 1] + boxes[b + 4]) / 2 - y
+        const dz = (boxes[b + 2] + boxes[b + 5]) / 2 - z
+        let d = Math.sqrt(dx * dx + dy * dy * 0.5 + dz * dz) // height counts a little less: walls are reached from below
+        if (i === launched) d -= stick
+        if (d < anyD) {
+          anyD = d
+          any = i
+        }
+        if (skip && skip.has(plan.pieces[i].id)) continue
+        if (d < bestD) {
+          bestD = d
+          best = i
+        }
+      }
+      return best >= 0 ? best : any
+    },
+    // Make open piece j the next one laid without showing it as the slot (it stays a hologram
+    // block): the guide, the timing ring and a toss then head for it. See pickSlot.
+    focus(j) {
+      if (!plan || j <= launched || j >= this.layerOpenEnd) return
+      swapPieces(launched, j)
+      slotEnd = -1 // the slot range redraws on the next setSlot
+    },
+    // Teammates' aims: Map piece id -> team colour (CSS string). Those hologram blocks take the
+    // colour, so you see which spots are being filled (never a lock: anyone may still lay them).
+    setClaims(next) {
+      if (!plan) return
+      const old = claims
+      claims = new Map()
+      for (const [id, c] of next) claims.set(id, new Color(c))
+      let dirty = false
+      for (const id of new Set([...old.keys(), ...claims.keys()])) {
+        const i = this.indexOf(id)
+        if (i < 0) continue
+        ghost.setColorAt(i, claims.get(id) ?? ghostColor)
+        dirty = true
+      }
+      if (dirty) ghost.instanceColor.needsUpdate = true
     },
     // --- Team builds (site/teamBuild.js) -----------------------------------------------------
     // The plan's shape for the server's `sitePlan`: piece count and layer ends (original ids).
@@ -1344,7 +1399,7 @@ export function createHouse(root, fx) {
     real.setColorAt(i, p.color)
     real.setStyle(i, p.style)
     real.setKind(i, 0)
-    ghost.setColorAt(i, ghostColor)
+    ghost.setColorAt(i, claims.get(p.id) ?? ghostColor)
     posOf[p.id] = i
     real.instanceMatrix.needsUpdate = true
     real.instanceColor.needsUpdate = true

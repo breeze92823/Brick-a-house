@@ -625,6 +625,8 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
   const pieceCoins = () => (spec.coinsPerBrick * spec.needed * rewardMult) / Math.max(1, house.total)
   let aimedPiece = -1 // the open block of the current layer under the crosshair (-1: none)
   let aimHintAt = -10
+  let focusTimer = 0 // s until your nearest free block is picked again
+  let focusLaunched = -1 // house.launched at that pick (a lay by anyone re-picks at once)
   // --- Timing ring + combo ---
   const TIMING = SITE.timing
   const ringPeriod = () => Math.min(TIMING.period.max, Math.max(TIMING.period.min, (SITE.layInterval / laySpeed()) * TIMING.period.perCooldown))
@@ -1159,8 +1161,21 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       // The block under the crosshair (or mouse) becomes the slot; nothing aimed = no slot.
       aimedPiece = canPlace && !near ? aimPiece(ax, ay) : -1
       if (aimedPiece >= 0) house.pickSlot(aimedPiece)
-      else if (!placeQueued) house.setSlot(0)
+      else if (!placeQueued) {
+        // Nothing aimed: your next block (the guide, the timing ring, a toss) is the open one
+        // nearest to you, skipping the ones teammates are aiming at, so two players are never
+        // sent to the same spot. Re-picked a few times a second (it sticks unless one is clearly nearer).
+        focusTimer -= dt
+        if (canPlace && (focusTimer <= 0 || focusLaunched !== house.launched)) {
+          focusLaunched = house.launched
+          focusTimer = 0.25
+          house.focus(house.nearestOpen(p.x, p.y + 1.2, p.z, team.active ? team.claimed : null))
+        }
+        house.setSlot(0)
+      }
       const slotAimed = aimedPiece >= 0
+      // Teammates see the block you aim at (or, in the zone, the one you are lined up for) in your colour.
+      team.aim(canPlace && (slotAimed || inZone) ? house.idAt(house.launched) : -1)
       house.setHover(slotAimed)
       hud.setAim((near && aimed >= 0 && room) || slotAimed)
       const holdOwned = !!profile.holdPlace
@@ -1346,7 +1361,9 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
         target = pileTarget
       } else if (canPlace && inZone && !slotAimed) {
         hud.setObjective('AIM AT A GLOWING SPOT', 'go')
-        target = null
+        // Your nearest free spot: the edge pointer shows the way when it is off screen (no 3D arrow).
+        target = slotTarget
+        house.slotCenter(slotTarget)
       } else if (canPlace && (inZone || slotAimed)) {
         hud.setObjective(touchUi ? 'TAP PLACE TO LAY THE BRICK' : 'CLICK TO LAY THE BRICK', 'go')
         target = slotTarget

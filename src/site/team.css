@@ -43,15 +43,17 @@
 @media (max-width: 600px) {
   .team-strip .tm b { max-width: 5.5em; }
 }
-/* Phones upright: the menu row (3 x 50px, hud.css) is right-aligned under the panel, so the strip
-   goes left of it, clear of Boxity's chat column on the far left. */
+/* Phones upright: the strip leaves the top and stacks bottom-left, above the money, which sits
+   above the HUB button (hud.css / site-hud.css portrait rules), so the view stays open. */
 @media (orientation: portrait) and (max-width: 760px) {
   .team-strip {
-    top: calc(var(--panel-bottom, 200px) + 6px);
-    left: calc(env(safe-area-inset-left, 0px) + 64px);
+    top: auto;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + clamp(12px, 3vmin, 24px) + clamp(140px, 38vmin, 190px) + 112px);
+    left: calc(env(safe-area-inset-left, 0px) + clamp(12px, 3vmin, 24px));
     transform: none;
-    max-width: calc(100vw - 64px - 150px - 36px);
-    justify-content: flex-start;
+    max-width: 45vw;
+    flex-direction: column;
+    align-items: flex-start;
     gap: 3px;
   }
   .team-strip .tm { padding: 1px 7px 1px 3px; border-width: 2px; font-size: 12px; }

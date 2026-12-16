@@ -11,7 +11,10 @@ import './team.css'
 //  - the plan's shape goes up once (`sitePlan`; its layer ends double as the gate steps),
 //  - your lays go up as you make them (`sent`, optimistic); everyone else's arrive in the
 //    `laid` list and fly in from where that teammate stands,
-//  - a refused lay (a race for the same piece) resyncs the house from the server's list; a lay the
+//  - each member's aim (`siteAim`, the open piece they point at or head for) is shared: teammates'
+//    hologram blocks take their colour and your own guide skips them (`claimed`),
+//  - a lay refused because a teammate laid the same piece first changes nothing here (that piece is
+//    down either way) and just says so; any other refused lay resyncs the house; a lay the
 //    server could not take because this player's connection dropped is kept and sent again once
 //    `siteRejoin` gives the slot back (a new session after a lost connection),
 //  - smash / rebuild / the finished house's payout come from the server for the whole team,
@@ -38,6 +41,13 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
   let resendAt = 0
   let rejoinAt = 0 // performance.now() of the last siteRejoin ask (0 = none pending)
   let lostToast = 0
+  let raceToast = 0
+  // Aims: the last one sent / wanted (piece ids, -1 = none), and teammates' as piece id -> colour.
+  let aimSent = -1
+  let aimWant = -1
+  let aimAt = 0
+  let claimKey = ''
+  const claimed = new Set() // teammates' aimed piece ids (your guide skips these)
   const from = new Vector3()
 
   const strip = document.createElement('div')
@@ -84,6 +94,24 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
     }
   }
 
+  // Teammates' aims onto the hologram (only present members, only while building).
+  function paintClaims(s) {
+    const me = mySlot(s)
+    const aims = s.phase === 'building' && s.aims ? s.aims : []
+    let key = ''
+    for (let i = 0; i < aims.length; i++) if (i !== me && s.crew[i] && aims[i] >= 0) key += `${i}:${aims[i]},`
+    if (key === claimKey) return
+    claimKey = key
+    claimed.clear()
+    const colors = new Map()
+    for (let i = 0; i < aims.length; i++) {
+      if (i === me || !s.crew[i] || aims[i] < 0) continue
+      claimed.add(aims[i])
+      colors.set(aims[i], LOBBY.teamColors[i % LOBBY.teamColors.length])
+    }
+    house.setClaims(colors)
+  }
+
   function paintStrip(s) {
     const me = mySlot(s)
     const key = JSON.stringify([s.names, s.crew, s.afk, s.counts, me])
@@ -108,10 +136,20 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
         if (reason === 'member') rejoin()
         return
       }
+      // A teammate laid the same piece first: it is down here too (yours landed there), so the
+      // house already matches the server. Nothing to undo; the guide moves on to a free spot.
+      if (reason === 'laid') {
+        sentKinds.delete(m?.id)
+        const now = performance.now()
+        if (now - raceToast > 6000) {
+          raceToast = now
+          ui.toast('Teammate got that spot too. Plenty more glowing spots!')
+        }
+        return
+      }
       resend.length = 0 // the server's list is the truth now
       sentKinds.clear()
       resync()
-      if (reason === 'laid') ui.toast('A teammate took that spot!', 'bad')
     }),
     // Back on the server on a new session (the old one was lost): take the team slot back.
     onNet('connection', (on) => {
@@ -178,6 +216,9 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
       resend.length = 0
       sentKinds.clear()
       rejoinAt = 0
+      aimSent = aimWant = -1
+      claimKey = ''
+      claimed.clear()
       strip.classList.toggle('hidden', !teamId)
     },
     // Leaving the site (or the build ends).
@@ -186,6 +227,8 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
       send('siteLeave', {})
       teamId = ''
       resend.length = 0
+      claimed.clear()
+      house.setClaims(new Map())
       strip.classList.add('hidden')
     },
     // After the site's own fresh start (house.reset): back in step with the server's list.
@@ -210,6 +253,15 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
       if (now - busyAt < LOBBY.busyEvery * 1000) return
       busyAt = now
       send('siteBusy', {})
+    },
+    // The open piece you are aiming at / heading for (plan id, -1 = none). Sent when it changes,
+    // at most every 120 ms (the latest one always goes out).
+    aim(id) {
+      if (teamId) aimWant = id
+    },
+    // Teammates' aimed piece ids (Set): skip them when picking your own target.
+    get claimed() {
+      return claimed
     },
     smash: () => send('smash', {}),
     rebuild: () => send('rebuild', {}),
@@ -253,6 +305,12 @@ export function createTeamBuild({ house, ui, onSmash, onRebuild }) {
         }
       }
       if (s.phase === 'building' || s.phase === 'done') applyLaid(s)
+      if (aimWant !== aimSent && net.connected && now - aimAt > 120) {
+        aimAt = now
+        aimSent = aimWant
+        send('siteAim', { id: aimSent })
+      }
+      paintClaims(s)
       // The team's house came down / starts over.
       if (s.phase !== phase) {
         const was = phase
