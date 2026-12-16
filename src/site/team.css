@@ -43,6 +43,20 @@
 @media (max-width: 600px) {
   .team-strip .tm b { max-width: 5.5em; }
 }
+/* Phones upright: the menu row (3 x 50px, hud.css) is right-aligned under the panel, so the strip
+   goes left of it, clear of Boxity's chat column on the far left. */
+@media (orientation: portrait) and (max-width: 760px) {
+  .team-strip {
+    top: calc(var(--panel-bottom, 200px) + 6px);
+    left: calc(env(safe-area-inset-left, 0px) + 64px);
+    transform: none;
+    max-width: calc(100vw - 64px - 150px - 36px);
+    justify-content: flex-start;
+    gap: 3px;
+  }
+  .team-strip .tm { padding: 1px 7px 1px 3px; border-width: 2px; font-size: 12px; }
+  .team-strip .tm i { width: 10px; height: 10px; }
+}
 /* Short landscape screens: the menu is a row along the top right, so the strip sits under the top row,
    against the NEXT panel's left side (its width is in site-hud.css), in compact chips. */
 @media (orientation: landscape) and (max-height: 520px) {

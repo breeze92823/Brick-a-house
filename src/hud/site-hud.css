@@ -720,6 +720,27 @@ body.cinematic .touch-root { opacity: 0; pointer-events: none; transition: opaci
   /* The stage banner drops into the clear band above the crosshair. */
   .stage-banner { top: 41%; }
 }
+/* Phones upright: the panel is a compact strip under the touch day / respawn buttons (about the
+   short-screen sizes), so the top of the view stays open; Boxity's toolbar + chat own the
+   top-left, so nothing of ours runs down the left side there. */
+@media (orientation: portrait) and (max-width: 760px) {
+  .site-panel,
+  .touch-ui .site-panel { top: calc(var(--safe-t) + 54px); width: min(66vw, 270px); gap: 1px; }
+  .next-title { font-size: 13px; }
+  .site-hud .next-bar { min-height: 28px; gap: 4px; }
+  .next-bar .cico { width: 22px; height: 22px; }
+  .next-bar .ntrack { height: 18px; border-width: 2px; }
+  .next-bar .ntxt { font-size: 12px; }
+  .build-bar { padding-left: 10px; }
+  .build-bar .label { font-size: 11px; margin-bottom: 0; }
+  .build-bar .track { height: 12px; border-width: 2px; }
+  .build-bar .brick { width: 24px; height: 24px; left: -16px; }
+  .build-bar .mico { width: 16px; height: 16px; border-radius: 5px; padding: 1px; }
+  .build-bar .marker:last-child .mico { width: 22px; height: 22px; }
+  .panel-foot { margin-top: 18px; gap: 6px; }
+  .objective { font-size: 12px; }
+  .touch-ui .build-timer { font-size: 14px; }
+}
 @media (max-height: 520px) {
   /* Short screens: the hub's menu is a row along the top-right, so the panel
      drops under it, compact; the brick counter sits centred above the hotbar. */
@@ -898,7 +919,9 @@ body:not(.touch-ui) .grab-btn.place { background: rgba(120, 90, 0, 0.55) !import
 /* Portrait / narrow: the panel spans the top with the menu row under it, so the card sits under both. */
 @media (max-width: 760px) and (orientation: portrait) {
   /* Under the menu row (hud.css) that sits under the panel; full width, as nothing runs down the edges. */
-  .tut-card { top: calc(var(--panel-bottom, 200px) + 76px); left: calc(var(--safe-l) + var(--pad)); transform: none; width: min(calc(100vw - var(--safe-l) - var(--safe-r) - var(--pad) * 2), 380px); }
+  .tut-card { top: calc(var(--panel-bottom, 200px) + 60px); left: calc(var(--safe-l) + var(--pad)); transform: none; width: min(calc(100vw - var(--safe-l) - var(--safe-r) - var(--pad) * 2), 380px); padding: 5px 10px 7px; }
+  .tut-title { font-size: 15px; }
+  .tut-text { font-size: 12px; }
   .site-hud .tut-card.bump { animation: site-bump 0.35s cubic-bezier(0.3, 1.8, 0.5, 1); }
 }
 /* Short landscape: the panel fills the top right; the card centres in the area left of it. */

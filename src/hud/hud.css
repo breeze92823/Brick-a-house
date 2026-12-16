@@ -783,7 +783,16 @@
     right: calc(var(--safe-r) + var(--pad));
     transform: none;
   }
-  .hud.at-site .hud-right { top: calc(var(--panel-bottom, 200px) + 8px); right: calc(var(--safe-r) + var(--pad)); font-size: inherit; }
+  .hud.at-site .hud-right { top: calc(var(--panel-bottom, 200px) + 4px); right: calc(var(--safe-r) + var(--pad)); font-size: inherit; }
+  .hud.at-site { --btn: 38px; }
+  .hud.at-site .side-btn { width: 50px; }
+  .hud.at-site .hud-right { gap: 0; }
+  /* At the site the money leaves the left column (Boxity's chat runs down it) and sits
+     bottom-left, just above the HUB button (site-hud.css: HUB at --above + 6px, 44px tall). */
+  .touch-ui .hud.at-site .hud-left {
+    top: auto;
+    bottom: calc(var(--safe-b) + var(--pad) + clamp(140px, 38vmin, 190px) + 58px);
+  }
   .side-btn { width: 48px; }
   .side-btn .lbl { font-size: 10px; margin-top: -3px; white-space: nowrap; }
   .hud-left { top: calc(var(--res-bottom) + 6px); gap: 4px; }
