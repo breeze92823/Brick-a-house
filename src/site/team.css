@@ -1,0 +1,41 @@
+/* Team strip on a shared build site (site/teamBuild.js): each member's colour, name and bricks
+   laid, top centre (under the 3D house label). */
+.team-strip {
+  position: fixed;
+  z-index: 21;
+  top: calc(env(safe-area-inset-top, 0px) + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(46vw, 520px);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  pointer-events: none;
+  font-family: 'Fredoka', system-ui, sans-serif;
+  color: #fff;
+}
+.team-strip.hidden { display: none; }
+.team-strip .tm {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px 3px 6px;
+  border-radius: 999px;
+  border: 3px solid #10203a;
+  background: rgba(16, 32, 58, 0.78);
+  font-weight: 700;
+  font-size: clamp(12px, 1.8vmin, 16px);
+  line-height: 1.1;
+}
+.team-strip .tm i { width: 14px; height: 14px; border-radius: 50%; background: var(--c); border: 2px solid #10203a; flex: none; }
+.team-strip .tm b { max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.team-strip .tm em { font-style: normal; color: #ffd23a; }
+.team-strip .tm small { font-size: 0.7em; color: #ff8a8a; }
+.team-strip .tm.me { background: rgba(43, 107, 58, 0.85); }
+.team-strip .tm.gone { opacity: 0.5; }
+.team-strip .tm.afk { opacity: 0.7; }
+@media (max-width: 600px) {
+  .team-strip { max-width: 60vw; top: calc(env(safe-area-inset-top, 0px) + 56px); }
+  .team-strip .tm b { max-width: 5.5em; }
+}

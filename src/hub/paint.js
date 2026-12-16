@@ -127,22 +127,9 @@ function outlined(ctx, text, x, y, px, fill, stroke = '#10203a', lw = px * 0.16,
   ctx.fillText(text, x, y)
 }
 
-// Build pad billboard: a little picture of the house, its name, and a status
-// line. Redrawn when the pad's state changes.
-export function paintPadBoard(c, house, { status, color, players }) {
-  const W = c.width
-  const H = c.height
-  const ctx = c.getContext('2d')
-  ctx.clearRect(0, 0, W, H)
-  // frame
-  ctx.fillStyle = '#2a3348'
-  roundRect(ctx, 0, 0, W, H, 26)
-  ctx.fill()
-  // picture
-  const px = 18
-  const py = 18
-  const pw = W - 36
-  const ph = H * 0.56
+// A little picture of a pad's house (sky, lawn, walls, roof, windows) in the rect x, y, w, h.
+// The pad billboards and the New Game window (hud/lobby.js) both draw it.
+export function paintHousePicture(ctx, house, px, py, pw, ph) {
   const sky = ctx.createLinearGradient(0, py, 0, py + ph)
   sky.addColorStop(0, house.sky)
   sky.addColorStop(1, '#ffffff')
@@ -186,6 +173,23 @@ export function paintPadBoard(c, house, { status, color, players }) {
   ctx.fillStyle = '#7a4a26'
   if (!tall) ctx.fillRect(hx + hw / 2 - 14, hy + hh - 40, 28, 40)
   ctx.restore()
+}
+
+// Build pad billboard: the house picture, its name, a status band and either a builders line or,
+// for a team forming on the pad, its slots (`slots` = { size, names }: an initial per member,
+// "+" for each free seat). Redrawn when the pad's view changes.
+export function paintPadBoard(c, house, { status, color, players, slots = null }) {
+  const W = c.width
+  const H = c.height
+  const ctx = c.getContext('2d')
+  ctx.clearRect(0, 0, W, H)
+  // frame
+  ctx.fillStyle = '#2a3348'
+  roundRect(ctx, 0, 0, W, H, 26)
+  ctx.fill()
+  const py = 18
+  const ph = H * 0.56
+  paintHousePicture(ctx, house, 18, py, W - 36, ph)
   // name + status
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
@@ -194,7 +198,26 @@ export function paintPadBoard(c, house, { status, color, players }) {
   roundRect(ctx, W * 0.12, py + ph + 80, W * 0.76, 50, 25)
   ctx.fill()
   outlined(ctx, status, W / 2, py + ph + 106, 32, '#ffffff', 'rgba(0,0,0,0.45)', 6)
-  outlined(ctx, players, W / 2, H - 26, 30, '#cfe0ff', '#10203a', 5, 600)
+  if (!slots) {
+    outlined(ctx, players, W / 2, H - 26, 30, '#cfe0ff', '#10203a', 5, 600)
+    return
+  }
+  const r = 17
+  const gap = 10
+  const n = slots.size
+  let x = W / 2 - ((n - 1) * (r * 2 + gap)) / 2
+  const y = H - 28
+  for (let i = 0; i < n; i++, x += r * 2 + gap) {
+    const name = slots.names[i]
+    ctx.beginPath()
+    ctx.arc(x, y, r, 0, Math.PI * 2)
+    ctx.fillStyle = name ? (i === 0 ? '#ffd23a' : '#36f07a') : '#3a4560'
+    ctx.fill()
+    ctx.lineWidth = 4
+    ctx.strokeStyle = '#10203a'
+    ctx.stroke()
+    outlined(ctx, name ? name.trim().charAt(0).toUpperCase() || '?' : '+', x, y + 1, 22, '#ffffff', '#10203a', 4)
+  }
 }
 
 // Leaderboard: header band and ten rows; `rows` = [{ name, value, me }].

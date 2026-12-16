@@ -12,12 +12,13 @@ import {
   Raycaster,
   Vector2,
 } from 'three'
-import { BUILD_PADS, COARSE_POINTER, MACHINES, SITE, SITE_HOUSES, TOOLS } from '../config.js'
+import { BUILD_PADS, COARSE_POINTER, LOBBY, MACHINES, SITE, SITE_HOUSES, TOOLS } from '../config.js'
 import { bake } from '../bake.js'
 import { collectColliders } from '../physics.js'
 import { onKey, isHeld, isLocked } from '../input.js'
 import { falloff, sfx } from '../audio.js'
-import { changed, classInfo, earnCoins, giveWins, profile, spendCoins, toolInfo, upgradeValue } from '../save.js'
+import { send } from '../net.js'
+import { changed, classInfo, earnCoins, eventMult, giveCoins, giveWins, profile, spendCoins, toolInfo, upgradeValue } from '../save.js'
 import { buildSiteWorld } from './world.js'
 import { buildPile } from './pile.js'
 import { buildCrane } from './crane.js'
@@ -27,6 +28,7 @@ import { createCarry } from './carry.js'
 import { slowmo } from '../timescale.js'
 import { kick, startCinematic, stopCinematic } from '../camera.js'
 import { createWreckingBall } from './wreck.js'
+import { createTeamBuild } from './teamBuild.js'
 import { SPECIALS, brickUniforms, shinyBrickMesh, specialMult, zoneMat } from './kit.js'
 
 // The build site: grab bricks from the pile, carry them to the plot, and lay
@@ -69,6 +71,14 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
 
   const house = createHouse(root, fx)
   const wreck = createWreckingBall(root)
+  // A team's shared build (null-safe: solo builds just never begin one). The server's smash /
+  // fresh start reach every member through it.
+  const team = createTeamBuild({
+    house,
+    ui,
+    onSmash: () => smashLocal(),
+    onRebuild: () => (smashed ? rebuildLocal() : againLocal()),
+  })
   let smashed = false // the finished house has been knocked down
   let rebuildBonus = 1 // Coins multiplier on every brick of a rebuild after a smash
   const carry = createCarry(scene, camera)
@@ -127,7 +137,6 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
   let hits = []
   let incoming = 0
   let grabTimer = 0
-  let owed = 0
   let bricksLaid = 0
   let noteStage = -1 // the build stage the melody is in
   let noteIndex = 0 // bricks laid so far in that stage
@@ -201,10 +210,10 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     const { origin: a, direction: d } = rayAt(sx, sy)
     return pile.raycast(a.x, a.y, a.z, d.x, d.y, d.z, SITE.pile.reachRay)
   }
-  // Is the glowing slot on the house under this screen point (and in reach)?
-  function aimSlot(sx, sy) {
+  // The open block of the house's current layer under this screen point (in reach), or -1.
+  function aimPiece(sx, sy) {
     const { origin: a, direction: d } = rayAt(sx, sy)
-    return house.aimSlot(a.x, a.y, a.z, d.x, d.y, d.z, SITE.place.reach) >= 0
+    return house.aimLayer(a.x, a.y, a.z, d.x, d.y, d.z, SITE.place.reach)
   }
   onKey('KeyE', () => {
     if (active) ePressed = true
@@ -431,6 +440,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
   // One grab action: the brick you picked, plus extra ones (bigger tools grab
   // several) taken from the face of the pile in front of you.
   function grabAction(first, cap) {
+    team.busy() // a team build: grabbing counts as working (no idle hand-off)
     if (pile.stock <= 0) return emptyWarning()
     let got = grabOne(first) ? 1 : 0
     const k = currentTool().grab
@@ -476,12 +486,15 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
   }
 
   // --- Lay ---
-  // Pieces the next carried brick fills (its slot on the house).
-  function nextChunk() {
-    if (!spec || house.remaining <= 0) return 0
-    if (bricksLaid + 1 >= spec.needed) return house.remaining
-    return Math.max(1, Math.floor(owed + house.total / spec.needed))
-  }
+  // One carried brick = one block of the house: the one under your crosshair.
+  // Coins per block are scaled so a whole house still pays coinsPerBrick x needed.
+  // The team's difficulty (LOBBY.difficulties mult) scales every Coins and Wins payout of the build.
+  let rewardMult = 1
+  let teamDifficulty = 'normal'
+  const winsFor = () => Math.max(1, Math.round(spec.wins * rewardMult * eventMult.wins))
+  const pieceCoins = () => (spec.coinsPerBrick * spec.needed * rewardMult) / Math.max(1, house.total)
+  let aimedPiece = -1 // the open block of the current layer under the crosshair (-1: none)
+  let aimHintAt = -10
   // --- Timing ring + combo ---
   const TIMING = SITE.timing
   const ringPeriod = () => Math.min(TIMING.period.max, Math.max(TIMING.period.min, (SITE.layInterval / laySpeed()) * TIMING.period.perCooldown))
@@ -547,7 +560,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     if (s !== bonusStage) {
       bonusStage = s
       const st = house.stages[s]
-      const bricks = Math.max(1, Math.floor((st.end - Math.max(st.start, house.launched)) / (house.total / spec.needed)))
+      const bricks = Math.max(1, st.end - Math.max(st.start, house.launched))
       bonusAt = Math.random() < SITE.bonusSlot.chance ? Math.floor(Math.random() * bricks) : -1
     }
     return (s === noteStage ? noteIndex : 0) === bonusAt
@@ -556,6 +569,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
   // Lay one brick: the top of your stack, or `thrown` (a tossed brick that
   // snapped into the slot: { pos, quat, scale, brick, mult, label }).
   function layOne(grade = 'ok', thrown = null) {
+    if (team.active && !house.slotIsMine()) return // a teammate's piece: never yours to lay
     const isBonus = slotIsBonus()
     let pos, quat, scale, brick
     if (thrown) ({ pos, quat, scale, brick } = thrown)
@@ -568,11 +582,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     }
     if (!brick) return
     bricksLaid++
-    const per = house.total / spec.needed
-    owed += per
-    let n = Math.floor(owed)
-    owed -= n
-    if (bricksLaid >= spec.needed) n = house.remaining // the last brick finishes it
+    const n = 1
     const specialColor = brick.kind ? brick.color : null
     // This brick's melody note belongs to the stage its first piece is in.
     const stageNow = house.stageOf(house.launched)
@@ -585,13 +595,15 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     // (+ its flight trail) on PERFECT / GOOD presses.
     const tier = grade === 'perfect' || grade === 'good' ? comboTier(combo) : null
     const bonus = (grade === 'perfect' ? TIMING.perfectMult : 1) * (tier ? tier[1] : 1) * (isBonus ? SITE.bonusSlot.mult : 1) * (thrown?.mult ?? 1) * rebuildBonus
-    house.launch(n, pos, quat, scale, brick.kind, specialColor, tier ? tier[2] : 0)
+    const pieceId = house.idAt(house.launched)
+    house.launch(n, pos, quat, scale, brick.kind, brick.color, tier ? tier[2] : 0) // lands looking like the brick you carried
+    team.sent(pieceId, brick.kind) // a team build: the server checks it's yours and tells the others
     if (!thrown) {
       sfx.toss()
       hands?.toss()
     }
     const mult = specialMult(brick.kind)
-    const got = earnCoins(spec.coinsPerBrick * mult * bonus * classInfo().coins, 'build')
+    const got = earnCoins(pieceCoins() * mult * bonus * classInfo().coins, 'build')
     house.nextTarget(v)
     const sp = SPECIALS[brick.kind]
     const { x, y, z } = v
@@ -601,10 +613,10 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     setTimeout(() => {
       if (!active) return
       sfx.buildNote(note, stageNow)
-      // At most two tags (toss shot, bonus slot, shiny), then the Coins.
-      const tags = [thrown?.label, isBonus ? `BONUS x${SITE.bonusSlot.mult}!` : null, sp ? `${sp.name} x${mult}!` : null].filter(Boolean).slice(0, 2)
-      const color = isBonus ? '#ffb347' : thrown?.label ? '#7fe8ff' : sp ? sp.text : bonus > 1 ? '#fff3a0' : '#ffe066'
-      ui.floatText(`${tags.join(' ')}${tags.length ? ' ' : ''}+${got}`, x, y + 0.6, z, color)
+      // Big reward pop in the middle of the view: the shiny kind + its multiplier,
+      // the Coins, and the other multipliers (perfect, combo, bonus slot, toss shot) as one xN tag.
+      const tag = thrown?.label ?? (isBonus ? `BONUS x${SITE.bonusSlot.mult}!` : null)
+      hud.reward({ kind, name: sp ? `${sp.name} x${mult}!` : null, coins: got, extra: Math.round(bonus * 10) / 10, tag })
       if (isBonus) {
         sfx.bonusSlot()
         fx.burst('sparkle', x, y + 0.3, z, { count: 20, color: '#ffb347', power: 1.3 })
@@ -621,9 +633,9 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
 
   // A build stage done (house.js runs the sweep + wave): banner, chord, bonus.
   house.onStage = (i, st) => {
-    if (!active || done || house.done || bricksLaid >= spec.needed) return // the last brick gets the finale instead
+    if (!active || done || house.done || house.remaining <= 0) return // the last brick gets the finale instead
     sfx.stageDone(i)
-    const got = earnCoins(spec.coinsPerBrick * SITE.stageBonus * classInfo().coins, 'stage')
+    const got = earnCoins(spec.coinsPerBrick * SITE.stageBonus * rewardMult * classInfo().coins, 'stage')
     hud.stage(st.label, `+${got} coins`)
     const c = house.center
     ui.flyCoins(c.x, house.topY * house.progress + 1, c.z, 3)
@@ -641,7 +653,13 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
   // --- Wrecking ball ---
   // SMASH IT!: the ball swings in from the side you are not looking from, the
   // camera frames it, the house becomes loose bricks you can kick around.
+  // SMASH IT! on the end panel: a team asks the server, and every member swings when it agrees.
   function smash() {
+    if (!active || !done || smashed || wreck.active) return
+    if (team.active) return team.smash()
+    smashLocal()
+  }
+  function smashLocal() {
     if (!active || !done || smashed || wreck.active) return
     smashed = true
     hud.showEnd(false)
@@ -689,7 +707,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     })
   }
   // After a smash: the bricks shrink away, then a fresh build with the bonus.
-  function rebuild() {
+  function rebuildLocal() {
     hud.showEnd(false)
     wreck.stop()
     house.fadeDebris(0.6)
@@ -721,6 +739,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     const firstBest = !profile.bestBuild || time < profile.bestBuild
     if (firstBest) profile.bestBuild = time
     profile.housesBuilt = (profile.housesBuilt ?? 0) + 1
+    send('buildDone') // the server timed it (leaderboards, stats, badges)
     // The camera circles the house; the reward pops as it hands back.
     hud.cinematic(true)
     const narrow = Math.min(1.7, Math.max(1, 1 / Math.sqrt(window.innerWidth / window.innerHeight)))
@@ -740,13 +759,22 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     })
     const reward = () => {
       if (!active) return
-      giveWins(spec.wins)
-      const got = earnCoins(spec.coins, 'house')
+      // A team build pays by contribution (the server's siteComplete): full, or your share of it.
+      const r = team.active ? team.result : null
+      const share = r && !r.full ? Math.max(0, Math.min(1, r.share)) : 1
+      const wins = share < 1 ? Math.round(winsFor() * share) : winsFor()
+      if (wins > 0) giveWins(wins)
+      const got = earnCoins(spec.coins * rewardMult * share, 'house')
       const m = Math.floor(time / 60)
       const s = String(Math.floor(time % 60)).padStart(2, '0')
       ui.reward({
         title: 'HOUSE BUILT!',
-        text: `${houseName} in ${m}:${s}${firstBest ? ' (best!)' : ''}<br>+${spec.wins} Win${spec.wins > 1 ? 's' : ''} &nbsp; +${got.toLocaleString('en-US')} coins &nbsp; + a free egg!`,
+        text: `${houseName} in ${m}:${s}${firstBest ? ' (best!)' : ''}${share < 1 ? `<br>You laid ${r.laid} of ${r.total} bricks: ${Math.round(share * 100)}% of the reward` : ''}<br>+${wins} Win${wins === 1 ? '' : 's'} &nbsp; +${got.toLocaleString('en-US')} coins &nbsp; + a free egg!`,
+        extra: {
+          placement: 'double-house',
+          label: 'WATCH AD: x2 COINS',
+          run: () => giveCoins(got, 'ad'),
+        },
         after: (pt) => {
           ui.flyCoins(0, 0, 0, 14, pt)
           ui.hatch?.('brick', true)
@@ -812,6 +840,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
   const slotTarget = new Vector3()
 
   function start() {
+    send('buildStart', { house: houseId, difficulty: teamDifficulty })
     house.reset()
     wreck.stop()
     smashed = false
@@ -825,7 +854,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     tossQueued = false
     grabMesh.count = 0
     incoming = 0
-    owed = 0
+    aimedPiece = -1
     bricksLaid = 0
     noteStage = -1
     noteIndex = 0
@@ -850,6 +879,13 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     hud.show()
     hud.showEnd(false)
     hud.setProgress(0)
+    team.restarted() // a team build: back in step with the server's (fresh) list
+  }
+  // BUILD AGAIN (no smash): a fresh build of the same house.
+  function againLocal() {
+    sfx.whoosh()
+    start()
+    hud.setObjective('GRAB A BRICK', 'go')
   }
 
   return {
@@ -870,7 +906,11 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
     buyHold: () => active && buyHold(),
     buyToss: () => active && buyToss(),
     // Called while the screen is faded out.
-    enter(id) {
+    // difficulty: a LOBBY.difficulties id (the team's pick), 'normal' when solo offline.
+    // teamStart: the server's `startGame` for a team (shared build), null for a solo offline build.
+    enter(id, difficulty = 'normal', teamStart = null) {
+      rewardMult = LOBBY.difficulties.find((d) => d.id === difficulty)?.mult ?? 1
+      teamDifficulty = difficulty
       houseId = SITE_HOUSES[id] ? id : 'cottage'
       spec = SITE_HOUSES[houseId]
       houseName = BUILD_PADS.list.find((p) => p.id === houseId)?.name ?? 'THE HOUSE'
@@ -881,9 +921,11 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       houseTarget.z = house.center.z + spec.d / 2 + 0.3 + SITE.house.margin * 0.55
       houseTarget.y = 2.6
       start()
+      team.begin(teamStart)
       hud.setHotbar(hotbarSlots(), currentTool().id)
     },
     exit() {
+      team.end()
       active = false
       wreck.stop()
       stopCinematic()
@@ -900,10 +942,9 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       }
     },
     again() {
-      if (smashed) return rebuild()
-      sfx.whoosh()
-      start()
-      hud.setObjective('GRAB A BRICK', 'go')
+      if (team.active) return team.rebuild() // every member starts over when the server agrees
+      if (smashed) return rebuildLocal()
+      againLocal()
     },
     smash,
     refresh() {
@@ -931,6 +972,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       wreck.update(dt)
       const dHouse = Math.hypot(p.x - house.center.x, p.z - house.center.z)
       house.update(dt, elapsed, dHouse)
+      team.update(dt)
       updateFinale(dt, p)
 
       // Aim at the pile: the brick under the crosshair (or the mouse) lights up.
@@ -948,9 +990,14 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
 
       // The house: the next brick's slot glows; aim at it to place.
       const inZone = house.inZone(p.x, p.z) && p.y < 3
-      const canPlace = !done && carry.count > 0 && house.remaining > 0
-      house.setSlot(done ? 0 : nextChunk())
-      const slotAimed = canPlace && !near && aimSlot(ax, ay)
+      // A team build: only while this layer still has a piece of yours (else you wait for the others).
+      const canPlace = !done && carry.count > 0 && house.remaining > 0 && house.hasMine()
+      const waitingFor = team.active && !done && house.remaining > 0 && !house.hasMine() ? team.waiting() : null
+      // The block under the crosshair (or mouse) becomes the slot; nothing aimed = no slot.
+      aimedPiece = canPlace && !near ? aimPiece(ax, ay) : -1
+      if (aimedPiece >= 0) house.pickSlot(aimedPiece)
+      else if (!placeQueued) house.setSlot(0)
+      const slotAimed = aimedPiece >= 0
       house.setHover(slotAimed)
       hud.setAim((near && aimed >= 0 && room) || slotAimed)
       const holdOwned = !!profile.holdPlace
@@ -972,7 +1019,13 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
             grabTimer = SITE.grabInterval
           } else if (pile.stock <= 0) emptyWarning()
         } else if (near && !room) sfx.full()
-        else if (canPlace && (q.center ? slotAimed : aimSlot(q.x, q.y))) pressPlace()
+        else if (canPlace && !near) {
+          const j = q.center ? aimedPiece : aimPiece(q.x, q.y)
+          if (j >= 0) {
+            house.pickSlot(j)
+            pressPlace()
+          }
+        }
       }
       // Held: the mouse keeps taking what it aims at; E / GRAB also pull the nearest visible brick.
       const keyHold = isHeld('KeyE') || hud.grabHeld
@@ -997,8 +1050,16 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
           tossTimer = TOSS.interval
         }
       }
-      if (canPlace && inZone && (ePressed || tapped)) pressPlace()
-      if (canPlace && holdOwned && placeCooldown <= 0 && ((mouseHeld && slotAimed) || (inZone && keyHold))) holdPlace()
+      // E / PLACE lay the block under the crosshair only.
+      if (canPlace && inZone && (ePressed || tapped)) {
+        if (slotAimed) pressPlace()
+        else if (buildTime - aimHintAt > 2.5) {
+          aimHintAt = buildTime
+          sfx.error()
+          ui.toast('Aim the crosshair at a glowing spot on the house!', 'bad')
+        }
+      }
+      if (canPlace && holdOwned && placeCooldown <= 0 && slotAimed && (mouseHeld || (inZone && keyHold))) holdPlace()
       ePressed = false
       if (!canPlace) placeQueued = false
       if (placeQueued && placeCooldown <= 0) {
@@ -1006,7 +1067,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
         layOne(queuedGrade ?? 'ok')
         queuedGrade = null
         placeCooldown = SITE.layInterval / laySpeed()
-        house.setSlot(nextChunk())
+        house.setSlot(0) // the next aimed block becomes the slot next frame
         ringT = 0
       }
 
@@ -1051,7 +1112,7 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
           hits[i] = true
           hud.milestone(i)
           sfx.milestone()
-          const got = earnCoins(spec.milestoneCoins, 'milestone')
+          const got = earnCoins(spec.milestoneCoins * rewardMult, 'milestone')
           ui.toast(`${Math.round(mk * 100)}% built! +${got} coins`, 'gold')
           const c = house.center
           fx.burst('confetti', c.x, house.topY * prog + 2, c.z, { count: 50 })
@@ -1073,14 +1134,20 @@ export function createSite({ scene, camera, canvas, fx, ui, hud, project, hands 
       }
       let target = null
       if (done) hud.setObjective(...(!smashed ? ['HOUSE COMPLETE!', 'done'] : house.debrisGone ? ['SMASH!', 'full'] : ['SMASHED! KICK THE BRICKS AROUND', 'done']))
-      else if (have === 0 && pile.stock === 0) {
+      else if (waitingFor && have > 0) {
+        hud.setObjective(waitingFor.length ? `WAITING FOR ${waitingFor.join(', ').toUpperCase()}` : 'WAITING FOR THE TEAM', 'wait')
+        target = houseTarget
+      } else if (have === 0 && pile.stock === 0) {
         hud.setObjective('WAIT FOR THE CRANE', 'wait')
         target = pileTarget
       } else if (have === 0) {
         hud.setObjective(near ? (touchUi ? 'TAP A BRICK TO GRAB IT' : 'CLICK A BRICK TO GRAB IT') : 'GRAB A BRICK', 'go')
         target = pileTarget
+      } else if (canPlace && inZone && !slotAimed) {
+        hud.setObjective('AIM AT A GLOWING SPOT', 'go')
+        target = null
       } else if (canPlace && (inZone || slotAimed)) {
-        hud.setObjective('LAY THE BRICK', 'go')
+        hud.setObjective(touchUi ? 'TAP PLACE TO LAY THE BRICK' : 'CLICK TO LAY THE BRICK', 'go')
         target = slotTarget
         house.slotCenter(slotTarget)
       } else if (!room) {

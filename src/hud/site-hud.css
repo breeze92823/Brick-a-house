@@ -725,3 +725,67 @@ body:not(.touch-ui) .grab-btn.place { background: rgba(120, 90, 0, 0.55) !import
   pointer-events: none;
 }
 .slot.cooling .sico { opacity: 0.45; filter: grayscale(0.6); }
+
+/* Reward pop as a brick lands: shiny name over the coins, an xN tag at the side. */
+.reward-pop {
+  position: absolute;
+  left: 50%;
+  top: 30%;
+  transform: translate(-50%, -50%);
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+  white-space: nowrap;
+  line-height: 0.95;
+  z-index: 2;
+}
+.reward-pop.on { display: flex; animation: reward-pop 0.9s cubic-bezier(0.3, 1.7, 0.5, 1) forwards; }
+.reward-pop.on[data-big='1'] { animation: reward-pop-big 1.5s cubic-bezier(0.3, 1.7, 0.5, 1) forwards; }
+.reward-pop .rp-name { font-weight: 700; font-size: clamp(30px, 8vmin, 84px); color: #ffe066; }
+.reward-pop .rp-name:empty, .reward-pop .rp-extra:empty, .reward-pop .rp-tag:empty { display: none; }
+.reward-pop[data-kind='2'] .rp-name { color: #7ff6ff; }
+.reward-pop[data-kind='3'] .rp-name { animation: reward-rainbow 0.6s linear infinite; }
+@keyframes reward-rainbow {
+  0%, 100% { color: #ff4d5e; }
+  17% { color: #ff8a1f; }
+  33% { color: #ffd23a; }
+  50% { color: #38e06a; }
+  67% { color: #2fc6ff; }
+  83% { color: #b45cff; }
+}
+.reward-pop .rp-coins { display: flex; align-items: center; gap: 0.12em; font-weight: 700; font-size: clamp(26px, 6.5vmin, 66px); color: #5dff6a; }
+.reward-pop .rp-coins svg { width: 0.9em; height: 0.9em; }
+.reward-pop:not([data-big='1']) .rp-coins { font-size: clamp(20px, 4.6vmin, 46px); }
+.reward-pop .rp-extra {
+  position: absolute;
+  right: -0.2em;
+  bottom: -0.55em;
+  transform: translateX(100%) rotate(-6deg);
+  font-weight: 700;
+  font-size: clamp(20px, 4.8vmin, 48px);
+  color: #ffe066;
+}
+.reward-pop .rp-tag { font-weight: 700; font-size: clamp(14px, 3vmin, 28px); color: #ffb347; margin-top: 0.2em; }
+@keyframes reward-pop {
+  0% { transform: translate(-50%, -50%) scale(0.4); opacity: 0; }
+  18% { transform: translate(-50%, -50%) scale(1.12); opacity: 1; }
+  32% { transform: translate(-50%, -50%) scale(1); }
+  75% { opacity: 1; }
+  100% { transform: translate(-50%, -70%); opacity: 0; }
+}
+@keyframes reward-pop-big {
+  0% { transform: translate(-50%, -50%) scale(0.3) rotate(-6deg); opacity: 0; }
+  12% { transform: translate(-50%, -50%) scale(1.22) rotate(2deg); opacity: 1; }
+  24% { transform: translate(-50%, -50%) scale(1) rotate(0deg); }
+  80% { opacity: 1; }
+  100% { transform: translate(-50%, -62%); opacity: 0; }
+}
+/* Narrow portrait phones: keep the xN tag on screen. */
+@media (max-aspect-ratio: 3/4) {
+  .reward-pop { top: 39%; }
+  .reward-pop .rp-extra { position: static; transform: rotate(-6deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reward-pop.on, .reward-pop.on[data-big='1'] { animation-duration: 0.6s; }
+}

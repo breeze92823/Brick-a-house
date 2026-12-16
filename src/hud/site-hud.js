@@ -168,6 +168,16 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
   let shownCombo = ''
   let comboTimer = 0
 
+  // Big reward pop over the view as each brick lands: "GOLD x5!" (shiny kind),
+  // "+12" with a coin, and an "x3" tag for the other multipliers (like the reference).
+  const reward = el('div', 'reward-pop', `<div class="rp-name outline"></div><div class="rp-coins outline"><span class="rp-amt"></span>${ICON.coin}</div><div class="rp-extra outline"></div><div class="rp-tag outline"></div>`)
+  const rpName = reward.querySelector('.rp-name')
+  const rpAmt = reward.querySelector('.rp-amt')
+  const rpExtra = reward.querySelector('.rp-extra')
+  const rpTag = reward.querySelector('.rp-tag')
+  let rewardTimer = 0
+  let rewardSum = 0 // plain bricks laid in quick succession add up in one pop
+
   // Full-screen flash for shiny landings (gold / diamond / rainbow).
   const flash = el('div', 'screen-flash')
   // Letterbox bars for the finale camera, with the skip hint in the bottom one.
@@ -175,7 +185,7 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
   const barTop = el('div', 'letterbox top')
   const barBottom = el('div', 'letterbox bottom', `<span class="skip outline">${touchSkip ? 'TAP' : 'PRESS ANY KEY'} TO SKIP</span>`)
 
-  root.append(flash, barTop, barBottom, crosshair, panel, hubBtn, carry, hotbar, grab, pointer, exit, banner, ring, gradeWrap, combo, end)
+  root.append(flash, barTop, barBottom, crosshair, panel, hubBtn, carry, hotbar, grab, pointer, exit, banner, ring, gradeWrap, combo, reward, end)
 
   const bump = (e) => {
     e.classList.remove('bump')
@@ -224,6 +234,23 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
       document.body.classList.toggle('cinematic', on)
     },
     // kind: 'gold' | 'diamond' | 'rainbow'
+    // { kind 0-3, name ('GOLD x5!' or null), coins, extra (other multipliers), tag }
+    reward({ kind = 0, name = null, coins = 0, extra = 1, tag = null }) {
+      const big = kind > 0 || extra >= 2 || !!tag
+      // A plain brick right after another plain one: count up the same pop.
+      rewardSum = !big && reward.classList.contains('on') && !reward.dataset.big ? rewardSum + coins : coins
+      rpName.textContent = name ?? ''
+      rpAmt.textContent = `+${short(rewardSum)}`
+      rpExtra.textContent = extra >= 1.5 ? `x${+extra.toFixed(1)}` : ''
+      rpTag.textContent = tag ?? ''
+      reward.dataset.kind = String(kind)
+      reward.dataset.big = big ? '1' : ''
+      reward.classList.remove('on')
+      void reward.offsetWidth
+      reward.classList.add('on')
+      clearTimeout(rewardTimer)
+      rewardTimer = setTimeout(() => reward.classList.remove('on'), big ? 1500 : 900)
+    },
     flash(kind) {
       flash.className = 'screen-flash'
       void flash.offsetWidth
@@ -358,7 +385,7 @@ export function createSiteHud({ onHub, onAgain, onSmash, onSlot, onNext }) {
       grab.querySelector('.glbl').textContent = next === 'place' ? 'PLACE' : next === 'toss' ? 'TOSS' : next === 'full' ? 'FULL' : 'GRAB'
       grab.querySelector('.ghint').innerHTML =
         next === 'place'
-          ? hold ? 'Hold on the glowing slot' : 'Click the glowing slot or <kbd>E</kbd>'
+          ? hold ? 'Aim at a glowing spot and hold' : 'Aim at a glowing spot: click or <kbd>E</kbd>'
           : next === 'toss' ? 'Aim at the house: <kbd>T</kbd> or right-click' : 'Click a brick or hold <kbd>E</kbd>'
       if (!next) release()
     },

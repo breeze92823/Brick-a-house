@@ -256,6 +256,10 @@ function makePlan(spec) {
   pieces.push({ x: chx, y: roofY - 0.5 + 4 * BH + 0.08, z: chz, sx: 1.3, sy: 0.16, sz: 1.3, rz: 0, color: new Color('#5a606c'), style: 1 })
   endLayer()
 
+  // Stable ids: a piece keeps its plan index as `id` even after pickSlot swaps it (team builds
+  // and the server name pieces by it).
+  pieces.forEach((p, i) => (p.id = i))
+
   // Per piece: the end of its layer (the hologram shows up to there).
   const layerEnd = new Int32Array(pieces.length)
   let a = 0
@@ -276,7 +280,7 @@ function makePlan(spec) {
   stage(gableEnd, 'GABLES DONE')
   for (let k = 1; k <= 3; k++) stage(roofRowEnd[Math.max(0, Math.ceil((nr * k) / 3) - 1)] ?? gableEnd, `ROOF ${k}/3`)
 
-  return { pieces, openings, walls, rowEnd, wallsEnd, gableEnd, wallTop, rise, rows, layerEnd, stages }
+  return { pieces, openings, walls, rowEnd, wallsEnd, gableEnd, wallTop, rise, rows, layerEnd, layers, stages }
 }
 
 // Frame parts for one opening, in its own space: [du, dv, dn, su, sv, sn, kind]
@@ -308,7 +312,9 @@ function openingParts(op) {
 // the current slot, which has its own yellow mesh) and from uGhostEnd on are
 // hidden. Pale, see-through yellow; overlapping faces read brighter at the ends.
 function ghostMaterial(uniforms) {
-  const m = new MeshBasicMaterial({ color: SITE.colors.ghost, transparent: true, opacity: 0.32, depthWrite: false, side: DoubleSide })
+  // White: each instance's colour (ghost.setColorAt) is the hologram colour, so a team build can tint
+  // teammates' pieces in their colour (house.setTeam); solo every piece is SITE.colors.ghost.
+  const m = new MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.5, depthWrite: false, side: DoubleSide })
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uSlot1 = uniforms.uSlot1
     shader.uniforms.uGhostEnd = uniforms.uGhostEnd
@@ -325,6 +331,9 @@ function ghostMaterial(uniforms) {
   return m
 }
 
+const TURN_AFTER = 5 // s a laid shiny brick (gold / diamond / rainbow) shines before it becomes a normal brick
+const PLAIN = SITE.colors.pile // a normal brick's clay colours
+
 export function createHouse(root, fx) {
   const hx = SITE.house.x
   const hz = SITE.house.z
@@ -339,6 +348,10 @@ export function createHouse(root, fx) {
   let slotStart = -1
   let hover = false
   let boxes = null // per piece world AABB: minX, minY, minZ, maxX, maxY, maxZ
+  let posOf = null // piece id -> its current index in plan.pieces (pickSlot swaps pieces)
+  // Team build (setTeam): { mine(id), tint(id) -> Color | null }; null = solo (every piece is yours).
+  let team = null
+  const ghostColor = new Color(SITE.colors.ghost)
   let slotEnd = 0
   const ghostMat = ghostMaterial(uniforms)
   const trimMat = new MeshStandardMaterial({ color: '#ffffff', roughness: 0.6 })
@@ -370,6 +383,7 @@ export function createHouse(root, fx) {
   let bonusSpark = 0
   let stageIdx = 0 // the next stage to finish
   let lastListener = 0
+  const turning = [] // { i, t }: laid pieces still showing the carried brick, s until they turn
 
   // Flying pieces (world space).
   const fly = shinyBrickMesh(FLIGHT_POOL)
@@ -515,6 +529,7 @@ export function createHouse(root, fx) {
       real = shinyBrickMesh(N)
       ghost = new InstancedMesh(UNIT_BOX, ghostMat, N)
       boxes = new Float32Array(N * 6)
+      posOf = new Int32Array(N)
       animT = new Float32Array(N)
       animAmp = new Float32Array(N)
       animOn = new Uint8Array(N)
@@ -526,6 +541,8 @@ export function createHouse(root, fx) {
         o.updateMatrix()
         real.setMatrixAt(i, o.matrix)
         ghost.setMatrixAt(i, o.matrix)
+        ghost.setColorAt(i, ghostColor)
+        posOf[p.id] = i
         real.setColorAt(i, p.color)
         real.setStyle(i, p.style)
         // Rotated (roof) pieces: the box round the rotated extent.
@@ -669,6 +686,7 @@ export function createHouse(root, fx) {
     },
 
     reset() {
+      turning.length = 0
       landed = 0
       launched = 0
       builtRows = -1
@@ -696,8 +714,11 @@ export function createHouse(root, fx) {
       slotEnd = 0
       slotStart = -1
       slotMesh.count = 0
-      // Restore plan colours (special bricks recolour pieces).
-      plan.pieces.forEach((p, i) => real.setColorAt(i, p.color))
+      // Restore the plan look (laid bricks start out as the carried brick).
+      plan.pieces.forEach((p, i) => {
+        real.setColorAt(i, p.color)
+        real.setStyle(i, p.style)
+      })
       real.instanceColor.needsUpdate = true
       real.clearKinds()
       for (const e of openings) {
@@ -726,10 +747,15 @@ export function createHouse(root, fx) {
         const slot = flights.find((f) => !f.on)
         const i = launched++
         const p = plan.pieces[i]
-        if (special && specialColor) {
+        // The block is laid looking like the brick you carried: a normal brick stays
+        // a normal brick; gold / diamond / rainbow shine for TURN_AFTER s after they
+        // land, then become normal bricks too (see update())
+        if (specialColor) {
           real.setColorAt(i, specialColor)
           real.instanceColor.needsUpdate = true
           real.setKind(i, special)
+          real.setStyle(i, 0)
+          if (special) turning.push({ i, t: TURN_AFTER + SITE.flight }) // a normal brick is already the final look
         }
         if (!slot) {
           land(i) // pool full: snap straight in
@@ -752,10 +778,9 @@ export function createHouse(root, fx) {
         slot.s0.copy(fromScale)
         slot.s1.set(p.sx, p.sy, p.sz)
         slot.spin.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize()
-        const c = special && specialColor ? specialColor : p.color
-        fly.setColorAt(flights.indexOf(slot), c)
+        fly.setColorAt(flights.indexOf(slot), specialColor ?? p.color)
         fly.setKind(flights.indexOf(slot), special)
-        fly.setStyle(flights.indexOf(slot), p.style)
+        fly.setStyle(flights.indexOf(slot), specialColor ? 0 : p.style)
         fly.instanceColor.needsUpdate = true
         sent++
       }
@@ -785,20 +810,19 @@ export function createHouse(root, fx) {
     setHover(on) {
       hover = on
     },
-    // The current slot is the golden bonus slot (orange-gold, sparkling).
-    setBonus(on) {
-      bonus = on
-    },
-    // Ray (unit dir) vs the slot's pieces, padded so they are easy to hit on a
-    // phone. Returns the hit distance, or -1.
-    aimSlot(ox, oy, oz, dx, dy, dz, maxDist) {
-      if (!plan || slotEnd <= launched) return -1
-      const pad = 0.14
+    // Crosshair aim over the current layer's open pieces (not yet launched):
+    // the nearest one the ray hits, or -1. Lets you lay exactly the block you aim at.
+    aimLayer(ox, oy, oz, dx, dy, dz, maxDist) {
+      if (!plan || launched >= plan.pieces.length) return -1
+      const end = plan.layerEnd[launched]
+      const pad = 0.06
       const ix = 1 / (dx || 1e-9)
       const iy = 1 / (dy || 1e-9)
       const iz = 1 / (dz || 1e-9)
       let best = -1
-      for (let i = launched; i < slotEnd; i++) {
+      let bestT = Infinity
+      for (let i = launched; i < end; i++) {
+        if (team && !team.mine(plan.pieces[i].id)) continue // a teammate's piece
         const b = i * 6
         let t1 = (boxes[b] - pad - ox) * ix
         let t2 = (boxes[b + 3] + pad - ox) * ix
@@ -812,9 +836,94 @@ export function createHouse(root, fx) {
         t2 = (boxes[b + 5] + pad - oz) * iz
         tmin = Math.max(tmin, Math.min(t1, t2))
         tmax = Math.min(tmax, Math.max(t1, t2))
-        if (tmax >= Math.max(0, tmin) && tmin < maxDist && (best < 0 || tmin < best)) best = Math.max(0, tmin)
+        if (tmax >= Math.max(0, tmin) && tmin < maxDist && tmin < bestT) {
+          bestT = tmin
+          best = i
+        }
       }
       return best
+    },
+    // Make piece j (an open piece of the current layer) the next one laid: it
+    // swaps places in the plan with the piece at `launched` (same layer, so
+    // courses, stages and the hologram range are unchanged), then becomes the slot.
+    pickSlot(j) {
+      if (!plan || j < launched || j >= plan.pieces.length) return
+      if (j !== launched) {
+        swapPieces(launched, j)
+        slotEnd = -1 // force the slot to redraw
+      }
+      this.setSlot(1)
+    },
+    // --- Team builds (site/teamBuild.js) -----------------------------------------------------
+    // The plan's shape for the server's `sitePlan`: piece count and layer ends (original ids).
+    planShape() {
+      return plan ? { pieces: plan.pieces.length, layers: [...plan.layers] } : null
+    },
+    idAt: (i) => plan?.pieces[i]?.id ?? -1,
+    indexOf: (id) => (posOf && id >= 0 && id < posOf.length ? posOf[id] : -1),
+    // The open pieces of the current layer (indices launched..layer end).
+    get layerOpenEnd() {
+      return plan && launched < plan.pieces.length ? plan.layerEnd[launched] : launched
+    },
+    // Team ownership: { mine(id), tint(id) -> Color | null }, or null for a solo build. Repaints the
+    // hologram; call refreshTeam() when ownership changes (stage split, a teammate leaving).
+    setTeam(next) {
+      team = next
+      this.refreshTeam()
+    },
+    refreshTeam() {
+      if (!plan) return
+      for (let i = launched; i < plan.pieces.length; i++) ghost.setColorAt(i, ghostTint(plan.pieces[i].id))
+      ghost.instanceColor.needsUpdate = true
+      slotEnd = -1 // the slot may now be someone else's piece
+    },
+    // Is the piece at the front of the plan (the default slot) yours to lay?
+    slotIsMine() {
+      return !!plan && launched < plan.pieces.length && (!team || team.mine(plan.pieces[launched].id))
+    },
+        hasMine() {
+      if (!plan) return false
+      const end = this.layerOpenEnd
+      for (let i = launched; i < end; i++) if (!team || team.mine(plan.pieces[i].id)) return true
+      return false
+    },
+    // A teammate laid piece `id`: it flies in from `from` (their hands). False when it isn't an
+    // open piece of the current layer (already laid, or this client is behind: catch up first).
+    launchRemote(id, from, fromQuat, fromScale, special = 0, specialColor = null) {
+      const j = this.indexOf(id)
+      if (j < launched || j >= this.layerOpenEnd) return false
+      swapPieces(launched, j)
+      slotEnd = -1
+      this.launch(1, from, fromQuat, fromScale, special, specialColor, 0)
+      return true
+    },
+    // Lays pieces at once, with no flights, sounds or celebrations (joining a build in progress,
+    // or a rebuild resync). `ids` in laying order.
+    fastForward(ids) {
+      if (!plan) return
+      for (const id of ids) {
+        const j = this.indexOf(id)
+        if (j < launched) continue // already down
+        swapPieces(launched, j)
+        launched++
+      }
+      landed = Math.max(landed, launched)
+      real.count = landed
+      while (stageIdx < plan.stages.length && landed >= plan.stages[stageIdx].end) stageIdx++
+      let rows = 0
+      while (rows < plan.rows && plan.rowEnd[rows] <= landed) rows++
+      builtRows = rows
+      setWallColliders(rows)
+      lastPct = Math.floor((landed / plan.pieces.length) * 100)
+      paintLabel(lastPct)
+      uniforms.uSlot1.value = launched
+      uniforms.uGhostEnd.value = launched < plan.pieces.length ? plan.layerEnd[launched] : launched
+      slotEnd = -1
+    },
+
+    // The current slot is the golden bonus slot (orange-gold, sparkling).
+    setBonus(on) {
+      bonus = on
     },
     // Centre of the current slot (world).
     slotCenter(out) {
@@ -863,6 +972,7 @@ export function createHouse(root, fx) {
     // (the nearest pieces get them); the rest fall without colliding.
     shatter(at, dir, maxBodies) {
       if (!plan || debris) return
+      turnAll()
       setWallColliders(0)
       for (const e of openings) placeOpening(e, 0) // frames + glass pop out
       for (const i of anim) animOn[i] = 0
@@ -931,6 +1041,13 @@ export function createHouse(root, fx) {
         fx.burst('glint', boxes[b] + Math.random() * (boxes[b + 3] - boxes[b]), boxes[b + 4] + 0.05, boxes[b + 2] + Math.random() * (boxes[b + 5] - boxes[b + 2]), { count: 1, color: '#fff1a0', power: 0.8 })
       }
       zoneMat.opacity = 0.42 + Math.sin(elapsed * 4) * 0.18
+      // Laid bricks turn into the house's own blocks after TURN_AFTER s.
+      for (let k = turning.length - 1; k >= 0; k--) {
+        const tr = turning[k]
+        if ((tr.t -= dt) > 0) continue
+        turning.splice(k, 1)
+        turnPiece(tr.i, true)
+      }
       // Flights.
       let top = 0
       for (let k = 0; k < FLIGHT_POOL; k++) {
@@ -1078,6 +1195,61 @@ export function createHouse(root, fx) {
     },
   }
 
+  // A laid shiny piece becomes a normal brick (clay colour + texture, like the
+  // pile's plain bricks, no shine), with a puff.
+  function turnPiece(i, puff) {
+    const p = plan.pieces[i]
+    real.setColorAt(i, tint.set(PLAIN[(i * 7) % PLAIN.length]))
+    real.setStyle(i, 0)
+    real.setKind(i, 0)
+    real.instanceColor.needsUpdate = true
+    if (puff && i < landed) {
+      fx.burst('sparkle', hx + p.x, p.y + p.sy / 2, hz + p.z, { count: 5, color: '#ffffff', power: 0.6 })
+      startAnim(i, 0, 0) // a little squash as it changes
+    }
+  }
+  function turnAll() {
+    for (const tr of turning) turnPiece(tr.i, false)
+    turning.length = 0
+  }
+  // Rewrite an unlaid piece's built + hologram instance from the plan (after pickSlot swaps it).
+  function writePiece(i) {
+    const p = plan.pieces[i]
+    o.position.set(p.x, p.y, p.z)
+    o.rotation.set(0, 0, p.rz)
+    o.scale.set(p.sx, p.sy, p.sz)
+    o.updateMatrix()
+    real.setMatrixAt(i, o.matrix)
+    ghost.setMatrixAt(i, o.matrix)
+    real.setColorAt(i, p.color)
+    real.setStyle(i, p.style)
+    real.setKind(i, 0)
+    ghost.setColorAt(i, ghostTint(p.id))
+    posOf[p.id] = i
+    real.instanceMatrix.needsUpdate = true
+    real.instanceColor.needsUpdate = true
+    ghost.instanceMatrix.needsUpdate = true
+    ghost.instanceColor.needsUpdate = true
+  }
+  // Hologram colour of a piece: yours yellow, a teammate's in their colour.
+  function ghostTint(id) {
+    return (team && !team.mine(id) && team.tint(id)) || ghostColor
+  }
+  // Swaps piece j into index a (both open, same layer): the pickSlot move.
+  function swapPieces(a, j) {
+    if (a === j) return
+    const P = plan.pieces
+    const t = P[a]
+    P[a] = P[j]
+    P[j] = t
+    for (let k = 0; k < 6; k++) {
+      const x = boxes[a * 6 + k]
+      boxes[a * 6 + k] = boxes[j * 6 + k]
+      boxes[j * 6 + k] = x
+    }
+    writePiece(a)
+    writePiece(j)
+  }
   // A laid piece's matrix, lifted by dy and scaled (sxz across, sy up) about its plan pose.
   function pieceMatrix(i, dy, sxz, sy) {
     const p = plan.pieces[i]

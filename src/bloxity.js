@@ -2,7 +2,7 @@
 // here may throw when the SDK is missing: a blocked sdk.bloxity.io leaves the
 // game fully playable on the default avatar and keyboard controls.
 // Docs: https://docs.bloxity.io/#html5
-import { GAME_SLUG, GAME_TITLE, SETTINGS, DEV_MODE, coerceSetting } from './config.js'
+import { GAME_SLUG, GAME_TITLE, LEADERBOARDS, SETTINGS, DEV_MODE, coerceSetting } from './config.js'
 
 export function sdk() {
   if (DEV_MODE) return null
@@ -89,6 +89,7 @@ function onUser() {
     settleTimer = setTimeout(settleAuth, GUEST_SETTLE_MS)
   }
   authState.user = user
+  refreshFriends()
   try {
     authState.guest = user || typeof SDK.auth.getGuest !== 'function' ? null : SDK.auth.getGuest()
   } catch {
@@ -178,11 +179,14 @@ export function init() {
     }
 
     unsubscribers.push(
-      SDK.player.onEvent((event) => {
+      SDK.player.onEvent((event, data) => {
         if (event === 'respawn_request') emit(respawnListeners)
+        else if (event === 'play_emote') emit(emoteListeners, typeof data === 'string' ? data : '')
+        else if (event === 'stop_emote') emit(emoteListeners, '')
       }),
     )
 
+    setupFeatures(SDK)
     SDK.game.loadingStep('Building the island')
   } catch (err) {
     console.warn('[bloxity] init failed; running without the SDK', err)
@@ -379,5 +383,166 @@ export function requestFullscreen(on) {
     else SDK.portal.exitFullscreen()
   } catch {
     // Ignore.
+  }
+}
+
+// --- Features, ads, leaderboards, social, chat, events, badges ------------------
+const emoteListeners = new Set()
+const adBreakListeners = new Set()
+const chatListeners = new Set()
+const eventListeners = new Set()
+const badgeListeners = new Set()
+let activeEvents = []
+
+const listen = (set) => (fn) => {
+  set.add(fn)
+  return () => set.delete(fn)
+}
+export const onEmote = listen(emoteListeners) // fn(emoteId), '' = stop
+export const onAdBreak = listen(adBreakListeners) // fn(true) at the start, fn(false) at the end
+export const onChat = listen(chatListeners) // fn({ userId, username, text, isGif, isLocalPlayer })
+export const onBadge = listen(badgeListeners) // fn(badge); the portal draws the popup itself
+export function onEvents(fn) {
+  eventListeners.add(fn)
+  fn(activeEvents)
+  return () => eventListeners.delete(fn)
+}
+
+// Each in its own try: one missing API must not take the others down with it.
+function setupFeatures(SDK) {
+  const attempt = (name, fn) => {
+    try {
+      const off = fn()
+      if (typeof off === 'function') unsubscribers.push(off)
+    } catch (err) {
+      console.warn(`[bloxity] ${name} failed`, err)
+    }
+  }
+  attempt('emotes', () => void SDK.game.registerFeature('emotes'))
+  attempt('walks', () => void SDK.game.registerFeature('walks'))
+  attempt('play with friends', () => void SDK.game.registerFeature('play_with_friends'))
+  attempt('ad start', () => SDK.ads.onBreakStart(() => emit(adBreakListeners, true)))
+  attempt('ad end', () => SDK.ads.onBreakEnd(() => emit(adBreakListeners, false)))
+  // Gameplay banners stay off; the other screens may show Boxity's ads.
+  attempt('ad screens', () => void SDK.ads.declareScreens({ lobby: {}, results: {}, panel: {}, gameplay: {} }))
+  attempt('leaderboards', () => void SDK.leaderboard.define(LEADERBOARDS.map(({ value, ...board }) => ({ ...board, reset: 'none' }))))
+  attempt('chat', () => SDK.chat.onMessage((m) => emit(chatListeners, m)))
+  attempt('events', () =>
+    SDK.events.onChange(() => {
+      activeEvents = SDK.events.active() ?? []
+      emit(eventListeners, activeEvents)
+    }),
+  )
+  attempt('badges', () => SDK.badges.onEarned((badge) => emit(badgeListeners, badge)))
+}
+
+export function getToken() {
+  try {
+    return sdk()?.auth.getToken() || ''
+  } catch {
+    return ''
+  }
+}
+
+export function gameplay(on) {
+  try {
+    sdk()?.game[on ? 'gameplayStart' : 'gameplayEnd']()
+  } catch {
+    // Non-fatal.
+  }
+}
+
+export function canShowAds() {
+  try {
+    return !!sdk()?.ads.isAvailable()
+  } catch {
+    return false
+  }
+}
+// { status: 'completed' | 'skipped' | ... }; never rejects. Grant only on 'completed'.
+export async function showRewarded(placement) {
+  try {
+    return (await sdk()?.ads.showRewarded(placement)) ?? { status: 'disabled' }
+  } catch {
+    return { status: 'error' }
+  }
+}
+// Watches one ad towards a video item (placement 'item-<id>').
+export async function watchItem(id) {
+  try {
+    return (await sdk()?.videoRewards.watchItem(id)) ?? { status: 'disabled' }
+  } catch {
+    return { status: 'error' }
+  }
+}
+// A declared screen opened ('lobby' | 'results' | 'panel' | 'gameplay').
+export function adScreen(type) {
+  try {
+    sdk()?.ads.screen(type)
+  } catch {
+    // Non-fatal.
+  }
+}
+
+// Rows [{ username, displayName, score, userId }] of a board, [] when unavailable.
+export async function topScores(board, limit = 10) {
+  try {
+    return (await sdk()?.leaderboard.getTop(board, { period: 'all', limit }))?.rows ?? []
+  } catch {
+    return []
+  }
+}
+
+let friends = []
+export const friendIds = () => friends
+async function refreshFriends() {
+  try {
+    const list = authState.user ? await sdk()?.social.getFriends() : []
+    friends = (list ?? []).map((f) => String(f._id))
+  } catch {
+    friends = []
+  }
+}
+setInterval(() => authState.user && refreshFriends(), 60000)
+// 'playerJoined' (arrived while we were here) / 'playerInRoom' (was already there).
+export function announcePlayer(username, joined) {
+  try {
+    sdk()?.game[joined ? 'playerJoined' : 'playerInRoom'](username)
+  } catch {
+    // Non-fatal.
+  }
+}
+export const wantsPrivateRoom = () => new URLSearchParams(location.search).get('instantMultiplayer') === 'true'
+
+export function chatBubble(THREE, target, message) {
+  try {
+    const chat = sdk()?.chat
+    chat?.attachBubble(THREE, target, chat.bubbleText(message), { height: 3.1 })
+  } catch {
+    // Non-fatal.
+  }
+}
+
+// --- Emote + walk clips: { len, loop, tracks: { bone: [[t, xDeg, yDeg, zDeg]] } } ------
+let emoteCatalog = null
+export async function emoteClip(id) {
+  try {
+    const api = sdk()?.environment?.()?.apiUrl
+    if (!api || !id) return null
+    emoteCatalog ??= fetch(`${api}/v1/avatar/emotes`).then((r) => r.json())
+    const data = await emoteCatalog
+    return (data?.emotes ?? data)?.find((e) => e.id === id)?.clip ?? null
+  } catch {
+    emoteCatalog = null
+    return null
+  }
+}
+// The walk animation equipped on an account ('-1' / none = the game's own).
+export async function walkClip(walkId) {
+  try {
+    if (!walkId || walkId === '-1') return null
+    return (await sdk()?.avatar.getWalkById?.(walkId))?.clip ?? null
+  } catch {
+    return null
   }
 }

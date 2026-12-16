@@ -1,9 +1,9 @@
 import { CLASSES, ECONOMY, MACHINES, PETS, TOOLS, UPGRADES } from './config.js'
 
-// The local player's profile, kept in localStorage until the backend save is
-// rebuilt. Everything that changes it goes through the helpers here so the HUD
-// (subscribe) always hears about it.
-const KEY = 'brick-a-house.profile.v1'
+// The local player's profile. It is held in memory only: the game server's copy is the one save
+// (sync.js loads it and sends changes back), so nothing is kept in the browser. A guest's, or an
+// offline session's, progress lasts until the page closes. Everything that changes it goes through
+// the helpers here so the HUD (subscribe) always hears about it.
 
 const fresh = () => ({
   coins: ECONOMY.startCoins,
@@ -35,20 +35,20 @@ const fresh = () => ({
   bricksLaid: 0,
   offerCycle: -1, // the OFFER cycle the crate was bought in
   hatched: 0,
+  videoOwned: [], // permanent video items already granted in this save
   music: true,
   sfx: true,
+  savedAt: 0, // stamp of the last save sent that the server confirmed (sync.js)
 })
 
-function load() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(KEY) || 'null')
-    return raw && typeof raw === 'object' ? { ...fresh(), ...raw } : fresh()
-  } catch {
-    return fresh()
-  }
-}
+export const profile = fresh()
 
-export const profile = load()
+// Replace the whole profile (the server's copy, or a clean one for another account).
+export function replaceProfile(data = {}) {
+  const next = fresh()
+  for (const key of Object.keys(next)) profile[key] = data[key] === undefined ? next[key] : data[key]
+  changed({ type: 'load' })
+}
 const listeners = new Set()
 let saveTimer = 0
 
@@ -64,14 +64,11 @@ export function changed(what = null) {
   clearTimeout(saveTimer)
   saveTimer = setTimeout(flush, 400)
 }
+let saver = null
+export const onFlush = (fn) => (saver = fn)
 export function flush() {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(profile))
-  } catch {
-    // Private mode or full storage: the session still works.
-  }
+  saver?.()
 }
-window.addEventListener('beforeunload', flush)
 
 // --- Multipliers -------------------------------------------------------------
 export function cashHourActive(now = new Date()) {
@@ -82,8 +79,11 @@ export function petBonus() {
   const pet = profile.pets.find((p) => p.uid === profile.equippedPet)
   return pet ? PETS[pet.id]?.bonus ?? 0 : 0
 }
+// Bloxity game events (integrations.js): the server's live multipliers.
+export const eventMult = { coins: 1, wins: 1 }
 export function coinMultiplier() {
   let m = 1 + petBonus() + upgradeValue('luck')
+  m *= eventMult.coins
   if (boostActive()) m *= 2
   if (cashHourActive()) m *= ECONOMY.cashHour.multiplier
   return m

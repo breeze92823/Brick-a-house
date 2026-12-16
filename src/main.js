@@ -23,6 +23,11 @@ import { setNeonBloom } from './propkit.js'
 import { buildDefaultCharacter, loadBaseCharacter } from './avatar/character.js'
 import { applyProportions, attachEquippedAccessories } from './avatar/loader.js'
 import { disposeAnimator, makeAnimator } from './avatar/animator.js'
+import { initNet, net, send, sendPose, setWorld } from './net.js'
+import { createLobbyPanel } from './hud/lobby.js'
+import { createRemotePlayers } from './remotePlayers.js'
+import { createIntegrations } from './integrations.js'
+import { setSyncToast } from './sync.js'
 
 // Boot order: Bloxity SDK -> renderer -> Rapier (async wasm) -> ground + sky + lighting,
 // player body -> avatar (async, swaps in when ready) -> loop. The SDK is optional at every step.
@@ -129,8 +134,8 @@ const ui = createHud({
     PHYSICS.walkSpeed = BASE.walk + speed
     PHYSICS.sprintSpeed = BASE.sprint + speed * 1.4
     PHYSICS.jumpSpeed = BASE.jump + upgradeValue('jump')
-    if (!what || what.type === 'wins') hub?.pads.refreshLocks()
-    if (!what || what.type === 'tool') site?.refresh()
+    if (!what || what.type === 'wins' || what.type === 'load') hub?.pads.refreshLocks()
+    if (!what || what.type === 'tool' || what.type === 'load') site?.refresh()
   },
 })
 
@@ -180,7 +185,8 @@ setCollidersEnabled(site.colliders, false)
 site.onLeave(() => leaveSite())
 
 let travelling = false
-function goToSite(house) {
+// start: the server's `startGame` { teamId, difficulty, members } for a team, null when solo offline.
+function goToSite(house, start = null) {
   if (travelling) return
   travelling = true
   ui.setPlayVisible(false)
@@ -191,7 +197,10 @@ function goToSite(house) {
       hubRoot.visible = false
       setCollidersEnabled(hubColliders, false)
       setCollidersEnabled(site.colliders, true)
-      site.enter(house.id)
+      site.enter(house.id, start?.difficulty, start)
+      // Teammates share a world, so they see each other on the site (each still builds their own
+      // house until the shared site lands); solo players get one of their own.
+      setWorld(start?.teamId ? `site-${start.teamId}` : `site-${net.sessionId || 'solo'}`)
       ui.setSiteMode(true)
       setSpawn(SITE.spawn, SITE.spawnFacing)
       setMode(WORLD_MODES.site)
@@ -212,6 +221,8 @@ function leaveSite() {
     title: 'Back to the hub...',
     mid() {
       site.exit()
+      setWorld('') // back to the hub's crowd
+      hub.pads.resume()
       setCollidersEnabled(site.colliders, false)
       setCollidersEnabled(hubColliders, true)
       hubRoot.visible = true
@@ -228,7 +239,16 @@ function leaveSite() {
     },
   })
 }
-hub.pads.onStart((house) => goToSite(house))
+hub.pads.onStart((house, start) => goToSite(house, start))
+hub.pads.onPush((x, z) => teleport(x, 0.3, z, Math.PI)) // off a pad you may not join, facing it
+// The New Game window: shows while you are in a team on a pad; the host picks the mode in it.
+hub.pads.setPanel(
+  createLobbyPanel({
+    onConfig: (cfg) => send('padConfig', cfg),
+    onLeave: () => hub.pads.leaveTeam(),
+    toast: (text, kind) => ui.toast(text, kind),
+  }),
+)
 
 // --- Player avatar ----------------------------------------------------------
 // The Bloxity base rig (player.glb; procedural fallback if it fails), dressed
@@ -279,6 +299,23 @@ bloxity.onAvatarChanged(loadAvatar)
 bloxity.onProportionsChanged(() => applyProportions(avatar, bloxity.getProportions()))
 bloxity.onRespawnRequest(respawn)
 
+// --- Multiplayer presence -------------------------------------------------------
+// Everyone else in the room (remotePlayers.js), fed by net.js; offline it draws nobody.
+const remotes = createRemotePlayers(scene)
+const integrations = createIntegrations({
+  ui,
+  playerGroup,
+  remotes,
+  getAnimator: () => animator,
+  onPause() {
+    document.exitPointerLock?.()
+    inputState.move.x = inputState.move.z = 0
+    inputState.jump = false
+  },
+})
+setSyncToast((text, kind) => ui.toast(text, kind))
+initNet()
+
 // --- Modes + keys --------------------------------------------------------------
 onModeChanged((mode) => {
   playerGroup.visible = mode !== 'player' // first person: you are the camera
@@ -306,6 +343,9 @@ let saveTimer = 0
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1) // clamp huge frames (tab switch, breakpoint)
   const elapsed = clock.elapsedTime
+  // An ad break holds the whole game still (integrations.js).
+  if (integrations.paused) return
+  integrations.update(dt, inputState.move.x !== 0 || inputState.move.z !== 0 || inputState.jump)
   stepTimeScale(dt)
   const wdt = dt * worldScale() // world time: slowed for big moments (timescale.js)
 
@@ -330,6 +370,8 @@ renderer.setAnimationLoop(() => {
     verticalVelocity: player.velocity.y,
     turn: 0,
   })
+  sendPose(p.x, p.y, p.z, player.facing, Math.hypot(player.velocity.x, player.velocity.z))
+  remotes.update(dt, p)
 
   updateCamera(camera, dt)
   hands.update(dt, player, getYaw(), site.carrying, isFirstPerson() && !cine)
@@ -370,5 +412,5 @@ window.addEventListener('beforeunload', bloxity.teardown)
 
 // Dev-only console hook, e.g. __game.teleport(-24, 0, 6, Math.PI / 2)
 if (import.meta.env.DEV) {
-  window.__game = { player, scene, renderer, camera, postfx, perf, bodies: bodyCount, toggleMode, teleport, profile, ui, hub, site, goToSite: (id = 'cottage') => goToSite(hub.pads.pads.find((p) => p.house.id === id)?.house ?? hub.pads.pads[0].house), leaveSite }
+  window.__game = { net, remotes, player, scene, renderer, camera, postfx, perf, bodies: bodyCount, toggleMode, teleport, profile, ui, hub, site, goToSite: (id = 'cottage') => goToSite(hub.pads.pads.find((p) => p.house.id === id)?.house ?? hub.pads.pads[0].house), leaveSite }
 }

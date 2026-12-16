@@ -5,7 +5,8 @@
 // stay planted at any speed. Writes only to bones and the avatar root's
 // rotation / position.y (the player group owns world placement).
 import { ANIM } from '../config.js'
-import { PlayerRig, PoseBuffer } from './rig.js'
+import { Euler, Quaternion } from 'three'
+import { BONE_NAMES, PlayerRig, PoseBuffer } from './rig.js'
 
 const TAU = Math.PI * 2
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v)
@@ -18,6 +19,9 @@ const kneeCurve = (phase) => {
 }
 
 const L = ANIM.locomotion
+const DEG = Math.PI / 180
+const clipEuler = new Euler()
+const clipQuat = new Quaternion()
 
 export function makeAnimator(root) {
   if (!root) return null
@@ -44,9 +48,17 @@ class PlayerAnimator {
     this.idleTime = 0
     this.airTime = 0
     this.bank = 0
+    this.emote = null
+    this.walk = null
+    this.clip = null
+    this.clipTime = 0
+    this.clipWeight = 0
+    // Bind rotations of every named node, taken before anything poses the rig.
+    this.rests = new Map(Object.values(root.nodes ?? {}).map((n) => [n, n.quaternion.clone()]))
   }
 
   dispose() {
+    for (const [node, rest] of this.rests) node.quaternion.copy(rest)
     this.rig.resetToBindPose()
     this.root.rotation.set(0, 0, 0)
     this.root.position.y = 0
@@ -61,6 +73,44 @@ class PlayerAnimator {
     this.blend(dt)
     this.rig.applyPose(this.output)
     this.applyVisual(dt, input)
+    this.applyClips(dt, input)
+  }
+
+  // Bloxity clips over the procedural pose: an emote (this.emote) wins, else the equipped walk
+  // (this.walk) while walking. Rotations are degree offsets from the bind pose.
+  applyClips(dt, input) {
+    const walking = this.walk && this.state === 'run'
+    const next = this.emote || (walking ? this.walk : null)
+    if (next !== this.clip && next) {
+      this.clip = next
+      this.clipTime = 0
+    }
+    this.clipWeight = clamp(this.clipWeight + (next ? dt : -dt) / 0.1, 0, 1)
+    const clip = this.clip
+    if (!clip) return
+    // Walk clips are one stride per second, played faster or slower with the feet.
+    this.clipTime += dt * (clip === this.walk ? input.speed / L.walkSpeed / 2 : 1)
+    const len = clip.len || 1
+    const time = clip.loop || clip === this.walk ? this.clipTime % len : Math.min(this.clipTime, len)
+    for (const name in clip.tracks) {
+      const bone = this.root.nodes?.[name]
+      const keys = clip.tracks[name]
+      if (!bone || !keys?.length) continue
+      let rest = this.rests.get(bone)
+      if (!rest) this.rests.set(bone, (rest = bone.quaternion.clone()))
+      // Bones outside the procedural pose are not rewritten each frame: start them from rest.
+      if (!BONE_NAMES.includes(name)) bone.quaternion.copy(rest)
+      if (this.clipWeight <= 0) continue
+      let i = 0
+      while (i < keys.length - 1 && keys[i + 1][0] <= time) i++
+      const a = keys[i]
+      const b = keys[Math.min(i + 1, keys.length - 1)]
+      const k = ease(clamp((time - a[0]) / (b[0] - a[0] || 1), 0, 1))
+      clipEuler.set(lerp(a[1], b[1], k) * DEG, lerp(a[2], b[2], k) * DEG, lerp(a[3], b[3], k) * DEG, 'XYZ')
+      clipQuat.setFromEuler(clipEuler).premultiply(rest)
+      bone.quaternion.slerp(clipQuat, this.clipWeight)
+    }
+    if (this.clipWeight <= 0) this.clip = null
   }
 
   resolveState(dt, input) {

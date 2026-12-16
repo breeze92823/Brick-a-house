@@ -1,5 +1,5 @@
 import './hud.css'
-import { BOOSTS, CLASSES, CODES, DAILY, DAILY_REWARDS, EGGS, MACHINES, NEWS, OFFER, PETS, PLAYTIME_GIFTS, RARITY_COLORS, TOOLS, TROWELS, UPGRADES, WHEEL } from '../config.js'
+import { ADS, BOOSTS, CLASSES, CODES, DAILY, DAILY_REWARDS, EGGS, MACHINES, NEWS, OFFER, PETS, PLAYTIME_GIFTS, RARITY_COLORS, TOOLS, TROWELS, UPGRADES, WHEEL } from '../config.js'
 import {
   addBoost,
   addPet,
@@ -17,8 +17,10 @@ import {
   upgradeLevel,
   upgradePrice,
 } from '../save.js'
+import { claimDailyReward, claimFreeSpin } from '../sync.js'
 import { duck, isReady, setMusic, setSfx, sfx } from '../audio.js'
 import * as bloxity from '../bloxity.js'
+import { canShowAds, onVideoState, videoItems, watchAd, watchVideo } from '../rewards.js'
 import { ICON } from './icons.js'
 import { TOOL_ICON } from './site-hud.js'
 
@@ -234,7 +236,7 @@ export function createHud(game) {
   }
 
   // Big centred reward popup.
-  function reward({ art = ICON.star, title = 'AWESOME!', text = '', ray = 'rgba(255, 230, 120, 0.35)', sound = 'fanfare', after = null }) {
+  function reward({ art = ICON.star, title = 'AWESOME!', text = '', ray = 'rgba(255, 230, 120, 0.35)', sound = 'fanfare', after = null, extra = null }) {
     const o = el('div', 'overlay', `<div class="rays" style="--ray:${ray}"></div>
       <div class="reward-card"><div class="art">${art}</div><h2 class="outline">${title}</h2><p class="outline">${text}</p>
       <button class="btn gold" type="button">COLLECT!</button></div>`)
@@ -242,6 +244,19 @@ export function createHud(game) {
     confetti(o, 50)
     sfx[sound]?.()
     const btn = o.querySelector('.btn')
+    // Optional rewarded-ad bonus: { placement, label, run } (hidden where ads are not available).
+    if (extra && canShowAds()) {
+      const ad = el('button', 'btn blue ad-btn', extra.label)
+      ad.type = 'button'
+      ad.addEventListener('click', async () => {
+        ad.disabled = true
+        if (adOk(await watchAd(extra.placement))) {
+          extra.run()
+          ad.remove()
+        } else ad.disabled = false
+      })
+      btn.parentElement.append(ad)
+    }
     const done = () => {
       sfx.click()
       const r = btn.getBoundingClientRect()
@@ -250,6 +265,25 @@ export function createHud(game) {
     }
     btn.addEventListener('click', done)
   }
+
+  // True only when the ad was watched and the server confirmed it (rewards.js).
+  function adOk(result) {
+    if (result === 'ok') return true
+    if (result === 'cooldown') toast('Come back a little later', 'bad')
+    else if (result !== 'skipped') toast('No ad reward right now', 'bad')
+    return false
+  }
+  const videoCards = () => {
+    const items = videoItems()
+    if (!items.length) return ''
+    const cards = items.map((i) => `<div class="card ${i.owned ? 'owned' : ''}"><div class="art" style="width:52px;height:52px">${ICON.gift}</div><h3>${i.name}</h3><p>${i.description}</p>
+      <div class="bar"><i style="width:${((i.owned ? i.videos : i.watched) / i.videos) * 100}%"></i></div>
+      ${i.owned ? '<button class="btn grey" type="button">OWNED</button>' : `<button class="btn blue" type="button" data-act="video" data-arg="${i.id}">WATCH ${i.watched}/${i.videos}</button>`}</div>`)
+    return `<div class="section-title">Video rewards</div><div class="grid">${cards.join('')}</div>`
+  }
+  const adBtn = (arg, label) => (canShowAds() ? `<button class="btn blue" type="button" data-act="ad" data-arg="${arg}">${label}</button>` : '')
+
+  onVideoState(() => current?.id === 'rewards' && render())
 
   // --- Windows ---
   const WIN = {
@@ -403,6 +437,7 @@ export function createHud(game) {
       })
       html += '</div><div class="row" style="margin-top:10px">'
       html += ready ? '<button class="btn gold" type="button" data-act="daily">CLAIM DAY ' + (today + 1) + '!</button>' : `<button class="btn grey" type="button">Next in <span data-live="daily">${mmss(profile.lastDaily + DAILY.cooldownHours * 3600e3 - now)}</span></button>`
+      html += adBtn('double-coins', `WATCH AD: x2 COINS ${ADS.boostMinutes} MIN`)
       html += '</div><div class="section-title">Playtime gifts</div><div class="grid">'
       const played = (performance.now() - sessionStart) / 1000
       PLAYTIME_GIFTS.forEach((g, i) => {
@@ -412,7 +447,7 @@ export function createHud(game) {
           <div class="bar"><i data-live="gift${i}" style="width:${pct * 100}%"></i></div>
           ${done ? '<button class="btn grey" type="button">CLAIMED</button>' : pct >= 1 ? `<button class="btn gold" type="button" data-act="gift" data-arg="${i}">CLAIM!</button>` : `<button class="btn grey" type="button">${g.minutes} min</button>`}</div>`
       })
-      return html + '</div>'
+      return html + '</div>' + videoCards()
     },
     upgrades() {
       let html = '<div class="grid">'
@@ -465,6 +500,7 @@ export function createHud(game) {
       if (profile.freeSpins > 0) html += `<button class="btn gold" type="button" data-act="spin" data-arg="bank">SPIN! (${profile.freeSpins} left)</button>`
       html += freeReady ? '<button class="btn gold" type="button" data-act="spin" data-arg="free">FREE SPIN!</button>' : `<button class="btn grey" type="button">Free in <span data-live="spin">${mmss(profile.nextFreeSpin - now)}</span></button>`
       html += priceBtn('spin', 'buy', WHEEL.spinPrice, { label: 'SPIN ' })
+      if (!freeReady) html += adBtn('free-spin', 'WATCH AD: SPIN')
       return html + '</div><p class="note">One free spin every 15 minutes.</p>'
     },
   }
@@ -651,18 +687,34 @@ export function createHud(game) {
       case 'spin':
         spin(arg, btn)
         return
+      case 'video':
+        btn.disabled = true
+        watchVideo(arg).then((result) => {
+          btn.disabled = false
+          if (adOk(result)) toast('Video counted!', 'good')
+        })
+        return
+      case 'ad':
+        btn.disabled = true
+        watchAd(arg).then((result) => {
+          btn.disabled = false
+          if (!adOk(result)) return
+          if (arg === 'free-spin') {
+            profile.freeSpins++
+            changed({ type: 'spin' })
+          } else addBoost(ADS.boostMinutes)
+          toast(arg === 'free-spin' ? 'Free spin added!' : 'Double coins!', 'good')
+          render()
+        })
+        return
     }
     render()
   }
 
   // --- Daily reward ---
-  function claimDaily() {
-    const now = Date.now()
-    if (now - profile.lastDaily < DAILY.cooldownHours * 3600e3) return
-    if (now - profile.lastDaily > DAILY.streakResetHours * 3600e3) profile.dailyStreak = 0
-    const day = profile.dailyStreak % 7
-    profile.dailyStreak++
-    profile.lastDaily = now
+  async function claimDaily() {
+    const day = await claimDailyReward()
+    if (day < 0) return render()
     const coins = DAILY_REWARDS[day]
     giveCoins(coins)
     close(true)
@@ -679,11 +731,14 @@ export function createHud(game) {
   }
 
   // --- Wheel ---
-  function spin(kind, btn) {
-    if (game.wheelBusy()) return
+  let claimingSpin = false
+  async function spin(kind, btn) {
+    if (game.wheelBusy() || claimingSpin) return
     if (kind === 'free') {
-      if (Date.now() < profile.nextFreeSpin) return
-      profile.nextFreeSpin = Date.now() + WHEEL.freeEveryMinutes * 60000
+      claimingSpin = true
+      const ok = await claimFreeSpin()
+      claimingSpin = false
+      if (!ok || game.wheelBusy()) return render()
     } else if (kind === 'bank') {
       if (profile.freeSpins <= 0) return
       profile.freeSpins--
@@ -812,6 +867,7 @@ export function createHud(game) {
       coinsNum.textContent = fmt(shownCoins)
       bump(coinsEl)
     }
+    if (what?.type === 'load') applySound() // the save's own music / sound settings
     if (what?.type === 'wins') bump(winsEl)
     // Re-render the open window (not News: that would wipe a half-typed code).
     if (current && what && current.id !== 'news') render()
@@ -887,6 +943,7 @@ export function createHud(game) {
     floatText,
     flyCoins,
     reward,
+    windowOpen: () => !!current,
     open,
     close,
     openZone(id) {

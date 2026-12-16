@@ -8,10 +8,14 @@ import { AUDIO } from './config.js'
 // The context starts on the first user gesture (browsers block audio before it).
 
 let ctx = null
+let musicOut = null
 let master, musicBus, musicFilter, sfxBus, ambBus, noiseBuf
 let musicOn = true
 let sfxOn = true
 let night = 0
+let volume = 1 // portal master_volume, 0..1
+let musicVolume = 1 // portal music_volume, 0..1
+let adBreak = false
 
 export function isReady() {
   return !!ctx && ctx.state === 'running'
@@ -26,7 +30,7 @@ function init() {
   comp.threshold.value = -14
   comp.ratio.value = 3.5
   master = ctx.createGain()
-  master.gain.value = AUDIO.master
+  master.gain.value = AUDIO.master * volume
   master.connect(comp).connect(ctx.destination)
 
   musicFilter = ctx.createBiquadFilter()
@@ -34,14 +38,19 @@ function init() {
   musicFilter.frequency.value = 14000
   musicBus = ctx.createGain()
   musicBus.gain.value = 0
-  musicBus.connect(musicFilter).connect(master)
+  musicBus.connect(musicFilter)
 
   sfxBus = ctx.createGain()
   sfxBus.gain.value = sfxOn ? AUDIO.sfx : 0
   sfxBus.connect(master)
+  const musicLevel = ctx.createGain() // portal music_volume, after the on/off + duck bus
+  musicLevel.gain.value = musicVolume
+  musicOut = musicLevel
   ambBus = ctx.createGain()
   ambBus.gain.value = AUDIO.ambience
   ambBus.connect(master)
+
+  musicFilter.connect(musicOut).connect(master)
 
   noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate)
   const d = noiseBuf.getChannelData(0)
@@ -55,7 +64,7 @@ function init() {
 export function installUnlock() {
   const unlock = () => {
     init()
-    if (ctx?.state === 'suspended') ctx.resume()
+    if (ctx?.state === 'suspended' && !adBreak) ctx.resume()
     if (ctx?.state === 'running') {
       window.removeEventListener('pointerdown', unlock, true)
       window.removeEventListener('keydown', unlock, true)
@@ -65,7 +74,7 @@ export function installUnlock() {
   window.addEventListener('keydown', unlock, true)
   document.addEventListener('visibilitychange', () => {
     if (!ctx) return
-    if (document.hidden) ctx.suspend()
+    if (document.hidden || adBreak) ctx.suspend()
     else ctx.resume()
   })
 }
@@ -80,6 +89,20 @@ export function setSfx(on) {
     sfxBus.gain.setTargetAtTime(on ? AUDIO.sfx : 0, ctx.currentTime, 0.05)
     ambBus.gain.setTargetAtTime(on ? AUDIO.ambience : 0, ctx.currentTime, 0.3)
   }
+}
+// Portal volume sliders, each 0..100.
+export function setVolumes(master_, music_) {
+  volume = master_ / 100
+  musicVolume = music_ / 100
+  if (!ctx) return
+  master.gain.setTargetAtTime(AUDIO.master * volume, ctx.currentTime, 0.05)
+  musicOut.gain.setTargetAtTime(musicVolume, ctx.currentTime, 0.05)
+}
+// Silence for the length of an ad break.
+export function setAdMute(on) {
+  adBreak = on
+  if (on) ctx?.suspend()
+  else if (ctx && !document.hidden) ctx.resume()
 }
 // 0 = day, 1 = night: muffles the music and swaps birds for crickets.
 export function setNight(t) {

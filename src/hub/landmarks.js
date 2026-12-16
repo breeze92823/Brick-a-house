@@ -16,6 +16,7 @@ import {
   SphereGeometry,
 } from 'three'
 import { HUB, LANDMARKS, NEWS, WHEEL } from '../config.js'
+import * as bloxity from '../bloxity.js'
 import { put, solidBox, std } from '../propkit.js'
 import { paintPlanks, toTexture } from '../textures.js'
 import { cashHourActive, profile } from '../save.js'
@@ -286,9 +287,9 @@ function buildLeaderboards(root, statics, zones, playerName) {
   const { x, z } = LANDMARKS.leaderboards
   const yaw = yawToCenter(x, z)
   const boards = [
-    { title: 'MOST PLAYTIME', color: '#ff8a1f', value: () => fmtTime(profile.playtime) },
-    { title: 'FASTEST BUILD', color: '#2f9bff', value: () => (profile.bestBuild ? fmtTime(profile.bestBuild) : '--') },
-    { title: 'MOST WINS', color: '#38c75a', value: () => String(profile.wins) },
+    { id: 'playtime', title: 'MOST PLAYTIME', color: '#ff8a1f', value: () => fmtTime(profile.playtime), format: fmtTime },
+    { id: 'fastest', title: 'FASTEST BUILD', color: '#2f9bff', value: () => (profile.bestBuild ? fmtTime(profile.bestBuild) : '--'), format: fmtTime },
+    { id: 'wins', title: 'MOST WINS', color: '#38c75a', value: () => String(profile.wins), format: String },
   ]
   const frame = mat('#2c3346', { metalness: 0.4, roughness: 0.5 })
   const list = []
@@ -313,16 +314,26 @@ function buildLeaderboards(root, statics, zones, playerName) {
     solidBox(3.3, 5.5, 0.3, bx, 5.5, bz, g.rotation.y)
     list.push({ ...b, c, board, last: '' })
   })
+  // Bloxity's global top ten; just your own row without the SDK or before anyone has a score.
+  const rowsOf = (b) => {
+    const me = bloxity.authState.user?._id
+    if (b.top?.length) return b.top.map((r) => ({ name: r.displayName || r.username || 'Player', value: b.format(r.score), me: !!me && r.userId === me }))
+    return [{ name: playerName(), value: b.value(), me: true }]
+  }
   const draw = () => {
     for (const b of list) {
-      const v = b.value()
-      const key = `${v}|${playerName()}`
+      const rows = rowsOf(b)
+      const key = JSON.stringify(rows)
       if (key === b.last) continue
       b.last = key
-      paintBoard(b.c, b.title, b.color, [{ name: playerName(), value: v, me: true }])
+      paintBoard(b.c, b.title, b.color, rows)
       b.board.refresh()
     }
   }
+  const fetchTop = () => {
+    for (const b of list) bloxity.topScores(b.id).then((rows) => (b.top = rows))
+  }
+  let fetchIn = 5
   draw()
   document.fonts?.load('700 96px Fredoka').then(() => {
     for (const b of list) b.last = ''
@@ -331,6 +342,11 @@ function buildLeaderboards(root, statics, zones, playerName) {
   let timer = 0
   return {
     update(dt) {
+      fetchIn -= dt
+      if (fetchIn <= 0) {
+        fetchIn = 60
+        fetchTop()
+      }
       timer -= dt
       if (timer <= 0) {
         timer = 1

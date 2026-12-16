@@ -757,3 +757,7 @@
 @media (prefers-reduced-motion: reduce) {
   .hud *, .hud *::before, .hud *::after { animation-duration: 0.01s !important; animation-iteration-count: 1 !important; }
 }
+
+/* Rewarded-ad button on a reward popup, and the portal's background_transparency setting. */
+.reward-card .ad-btn { min-height: 44px; }
+.win, .lobby-ui { opacity: var(--ui-alpha, 0.9); }

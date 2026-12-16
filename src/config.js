@@ -7,6 +7,28 @@ export const GAME_TITLE = 'Brick a House'
 // Forces the Bloxity SDK and avatar CDN to be treated as unavailable (see .env.example).
 export const DEV_MODE = import.meta.env.VITE_DEV_MODE === 'true'
 
+// --- Game server (net.js, ../Brick-a-house-backend) ---------------------------
+// One URL per Bloxity Legion channel (see .env.example). Empty = the Bloxity SDK resolves the
+// endpoint at runtime; `npm run dev` defaults to the local backend.
+const SERVER_URL_DEV = import.meta.env.VITE_SERVER_URL_DEV || (import.meta.env.DEV ? 'ws://localhost:2567' : '')
+const SERVER_URL_MAIN = import.meta.env.VITE_SERVER_URL_MAIN || ''
+export const SERVER_URL = import.meta.env.MODE === 'production' ? SERVER_URL_MAIN : SERVER_URL_DEV
+export const NET = {
+  retry: 10, // s between connection attempts while the server is unreachable
+  poseEvery: 0.1, // s between `pose` messages while moving
+  // Remote players (remotePlayers.js).
+  follow: 12, // 1/s: how fast a remote eases toward its last pose
+  snap: 25, // m: a jump further than this (respawn, teleport, world switch) is not eased
+  airborneVy: 1.6, // m/s of eased vertical speed above which a remote plays the airborne pose
+  maxDrawn: coarseEarly() ? 10 : 24, // nearest remotes drawn; the rest stay hidden
+  labelY: 2.45, // m over the feet
+  labelH: 0.5, // m tall name tag
+  labelColor: '#ffffff',
+}
+function coarseEarly() {
+  return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+}
+
 // --- World (metres: +X east, +Z south, +Y up) -------------------------------
 export const GROUND_Y = 0
 // The ground (world.js): one convex slab of land in a sea. The shoreline sweeps from
@@ -186,7 +208,30 @@ export const SETTINGS = {
   camera_sensitivity: { def: '1', type: 'number', min: 0.1, max: 5 },
   show_fps: { def: 'false', type: 'bool' },
   fullscreen: { def: 'false', type: 'bool' },
+  master_volume: { def: '80', type: 'number', min: 0, max: 100 },
+  music_volume: { def: '80', type: 'number', min: 0, max: 100 },
+  background_transparency: { def: '0.9', type: 'number', min: 0.2, max: 1 },
 }
+
+// Rewarded ads (integrations.js). Placement names: lowercase letters, digits, hyphens.
+export const ADS = {
+  boostMinutes: 10, // x2 coins for watching the 'double-coins' ad
+}
+// What each video item pays. Ids, names and ad counts are the server's (backend VIDEO_ITEMS).
+export const VIDEO_GRANTS = {
+  'coin-crate': { coins: 2000 },
+  'cash-rush': { boostMinutes: 30 },
+  'panda-pal': { pet: 'panda' },
+}
+
+// Bloxity leaderboards: ids are permanent. `value` is read from the save (save.js).
+export const LEADERBOARDS = [
+  { id: 'wins', label: 'Most Wins', order: 'desc', mode: 'best', format: 'number', value: (p) => p.wins },
+  { id: 'fastest', label: 'Fastest Build', order: 'asc', mode: 'best', format: 'time', value: (p) => p.bestBuild },
+  { id: 'playtime', label: 'Most Playtime', order: 'desc', mode: 'best', format: 'time', value: (p) => p.playtime },
+  { id: 'houses', label: 'Houses Built', order: 'desc', mode: 'best', format: 'number', value: (p) => p.housesBuilt },
+  { id: 'bricks', label: 'Bricks Laid', order: 'desc', mode: 'best', format: 'compact', value: (p) => p.bricksLaid },
+]
 
 // The base rig, measured from player.glb: origin at the feet, 6.4 units tall at bind pose.
 export const RIG_HEIGHT = 6.4
@@ -313,6 +358,8 @@ export const HUB = {
     padOpen: '#1fb8ff',
     padLocked: '#ff3048',
     padJoined: '#36f07a',
+    padClaimed: '#ff3048', // another player is picking a mode on it (red, like a locked pad)
+    padJoinable: '#ff9d1f', // a team is forming: step on to join
   },
 }
 
@@ -323,11 +370,38 @@ export const BUILD_PADS = {
   size: 7,
   countdown: 8, // s once someone is on the pad
   list: [
-    { id: 'cottage', name: 'THE COTTAGE', x: -19.5, max: 1, needWins: 0, roof: '#e2513b', wall: '#f4e3c3', sky: '#7fd0ff' },
-    { id: 'bungalow', name: 'THE BUNGALOW', x: -6.5, max: 2, needWins: 0, roof: '#3b7de2', wall: '#ffffff', sky: '#9fe2ff' },
+    { id: 'cottage', name: 'THE COTTAGE', x: -19.5, max: 4, needWins: 0, roof: '#e2513b', wall: '#f4e3c3', sky: '#7fd0ff' },
+    { id: 'bungalow', name: 'THE BUNGALOW', x: -6.5, max: 4, needWins: 0, roof: '#3b7de2', wall: '#ffffff', sky: '#9fe2ff' },
     { id: 'villa', name: 'THE VILLA', x: 6.5, max: 4, needWins: 5, roof: '#7a3be2', wall: '#ffe9c9', sky: '#ffcf8f' },
     { id: 'penthouse', name: 'THE PENTHOUSE', x: 19.5, max: 4, needWins: 15, roof: '#232a3d', wall: '#bfe6ff', sky: '#c18fff' },
   ],
+}
+
+// Team lobbies on the build pads (hub/pads.js, backend lobby.ts). Difficulty ids match the
+// backend's LOBBY_DIFFICULTIES; `mult` scales the Coins and Wins a build pays and `needWins` gates it
+// (Wins only, never premium currency).
+export const LOBBY = {
+  difficulties: [
+    { id: 'normal', label: 'NORMAL', mult: 1, needWins: 0 },
+    { id: 'medium', label: 'MEDIUM', mult: 2.25, needWins: 10 },
+    { id: 'hard', label: 'HARD', mult: 4.5, needWins: 30 },
+  ],
+  // New Game window (hud/lobby.js): team sizes by seat count (only those up to the pad's max can
+  // be picked). Timings match the backend's LOBBY_CONFIG_MS / LOBBY_START_MS (they only drive its bar).
+  modes: [
+    { size: 1, label: 'SOLO' },
+    { size: 2, label: 'DUO' },
+    { size: 3, label: 'TRIO' },
+    { size: 4, label: 'SQUAD' },
+  ],
+  // Shared build site (site/teamBuild.js): each crew slot's colour (teammates' hologram pieces,
+  // the team strip). Your own pieces stay SITE.colors.ghost.
+  teamColors: ['#4fc3ff', '#ff6ad5', '#7dff5c', '#ff9d1f'],
+  busyEvery: 5, // s between `siteBusy` pings while grabbing bricks (keeps the idle check off)
+  pickSeconds: 45,
+  startSeconds: 10,
+  pushOut: 1.3, // m in front of a pad you may not join: where you are put back
+  retry: 1.2, // s before a refused pad request is sent again while you still stand on it
 }
 
 // Stalls round the plaza. Walking onto the glowing mat in front opens its window.
@@ -576,8 +650,8 @@ export const SITE = {
     asphalt: '#4a4d55',
     concrete: '#c9c6bf',
     slab: ['#d2d2d0', '#c6c6c3', '#b4b4b0'], // house foundation: base, mottle, edge line
-    ghost: '#fff2a0', // the course still to lay
-    slot: '#ffd21f', // the pieces your next brick fills
+    ghost: '#ffe45c', // the course still to lay (aim at any of it)
+    slot: '#ffd21f', // the block under your crosshair (your next brick fills it)
     slotHover: '#fff07a',
     guide: '#ffd21f',
     zone: '#b6ff3a',
